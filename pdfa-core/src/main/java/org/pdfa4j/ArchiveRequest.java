@@ -11,8 +11,11 @@ public final class ArchiveRequest {
 
     private final List<ImageSource> pages;
 
-    private ArchiveRequest(List<ImageSource> pages) {
+    private final DocumentMetadata metadata;
+
+    private ArchiveRequest(List<ImageSource> pages, DocumentMetadata metadata) {
         this.pages = pages;
+        this.metadata = metadata;
     }
 
     public static Builder builder() {
@@ -23,8 +26,13 @@ public final class ArchiveRequest {
         return pages;
     }
 
+    public DocumentMetadata metadata() {
+        return metadata;
+    }
+
     public static final class Builder {
         private final List<ImageSource> pages = new ArrayList<>();
+        private DocumentMetadata metadata = DocumentMetadata.builder().build();
 
         private Builder() {}
 
@@ -33,11 +41,16 @@ public final class ArchiveRequest {
             return this;
         }
 
+        public Builder metadata(DocumentMetadata metadata) {
+            this.metadata = Objects.requireNonNull(metadata, "metadata");
+            return this;
+        }
+
         public ArchiveRequest build() {
             if (pages.isEmpty()) {
                 throw new IllegalStateException("A request needs at least one page source");
             }
-            return new ArchiveRequest(List.copyOf(pages));
+            return new ArchiveRequest(List.copyOf(pages), metadata);
         }
     }
 }

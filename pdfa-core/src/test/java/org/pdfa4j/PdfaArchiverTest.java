@@ -3,6 +3,7 @@
 package org.pdfa4j;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -20,7 +21,10 @@ import java.nio.file.Path;
 import java.util.List;
 import javax.imageio.ImageIO;
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSName;
+import org.apache.xmpbox.XMPMetadata;
+import org.apache.xmpbox.xml.DomXmpParser;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.rendering.PDFRenderer;
 import org.junit.jupiter.api.Test;
@@ -119,6 +123,100 @@ class PdfaArchiverTest {
             checkAgainst(grey, expected, 1);
             checkAgainst(rgb, expected, 3);
         }
+    }
+
+    @Test
+    void infoMatchesXmp() throws Exception {
+        var pdf = archive(Conformance.PDFA_3U, "Rechnung & Müller");
+        try (var doc = Loader.loadPDF(pdf)) {
+            var info = doc.getDocumentInformation();
+            var xmp = xmp(doc);
+            assertEquals("Rechnung & Müller", info.getTitle());
+            assertEquals("Rechnung & Müller", xmp.getDublinCoreSchema().getTitle());
+            assertEquals(info.getProducer(), xmp.getAdobePDFSchema().getProducer());
+            assertEquals(info.getCreationDate().toInstant(), xmp.getXMPBasicSchema().getCreateDate().toInstant());
+            assertEquals(info.getModificationDate().toInstant(), xmp.getXMPBasicSchema().getModifyDate().toInstant());
+            assertEquals(info.getCreationDate().toInstant(), info.getModificationDate().toInstant());
+        }
+    }
+
+    @Test
+    void keepsAwkwardTitlesIdenticalInBothPlaces() throws Exception {
+        for (var title : List.of("Rechnung & Müller <1>", "Rechnung \uD83D\uDE00", "Zeile 1\nZeile 2")) {
+            try (var doc = Loader.loadPDF(archive(Conformance.PDFA_3U, title))) {
+                assertEquals(title, doc.getDocumentInformation().getTitle());
+                assertEquals(title, xmp(doc).getDublinCoreSchema().getTitle());
+            }
+        }
+    }
+
+    @Test
+    void rejectsTitlesXmlCannotHold() {
+        for (var title : List.of("a\u0000b", "a\u0008b", "a\uFFFEb", "a\uD800b")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> DocumentMetadata.builder().title(title).build(), title);
+        }
+    }
+
+    @Test
+    void writesTheConformanceLevelIntoTheXmp() throws Exception {
+        for (var level : Conformance.values()) {
+            try (var doc = Loader.loadPDF(archive(level, null))) {
+                var id = xmp(doc).getPDFAIdentificationSchema();
+                assertEquals(3, id.getPart());
+                assertEquals(level == Conformance.PDFA_3U ? "U" : "B", id.getConformance());
+            }
+        }
+    }
+
+    @Test
+    void worksWithoutTitle() throws Exception {
+        try (var doc = Loader.loadPDF(archive(Conformance.PDFA_3U, null))) {
+            assertEquals(null, doc.getDocumentInformation().getTitle());
+            assertEquals(null, xmp(doc).getDublinCoreSchema());
+            assertEquals(doc.getDocumentInformation().getProducer(), xmp(doc).getAdobePDFSchema().getProducer());
+        }
+    }
+
+    @Test
+    void addsTheColourProfile() throws Exception {
+        try (var doc = Loader.loadPDF(archive(Conformance.PDFA_3U, null))) {
+            var intents = doc.getDocumentCatalog().getOutputIntents();
+            assertEquals(1, intents.size());
+            assertEquals(3, intents.get(0).getDestOutputIntent().getInt(COSName.N));
+        }
+    }
+
+    @Test
+    void setsTrailerId() throws Exception {
+        var first = trailerId(archive(Conformance.PDFA_3U, null));
+        var second = trailerId(archive(Conformance.PDFA_3U, null));
+        assertEquals(2, first.size());
+        assertEquals(2, second.size());
+        assertTrue(first.getString(0).length() > 0);
+        assertNotEquals(first.getString(0), second.getString(0));
+    }
+
+    private static COSArray trailerId(byte[] pdf) throws IOException {
+        try (var doc = Loader.loadPDF(pdf)) {
+            return doc.getDocument().getTrailer().getCOSArray(COSName.ID);
+        }
+    }
+
+    private static XMPMetadata xmp(org.apache.pdfbox.pdmodel.PDDocument doc) throws Exception {
+        try (var in = doc.getDocumentCatalog().getMetadata().createInputStream()) {
+            return new DomXmpParser().parse(in);
+        }
+    }
+
+    private byte[] archive(Conformance level, String title) throws IOException {
+        var metadata = DocumentMetadata.builder().title(title).build();
+        var result = PdfaArchiver.builder().conformance(level).validator(PdfaValidator.none()).build()
+                .archive(ArchiveRequest.builder().addPages(ImageSource.of(png("t.png",
+                        new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB)))).metadata(metadata).build());
+        var out = new ByteArrayOutputStream();
+        result.writeTo(out);
+        return out.toByteArray();
     }
 
     /** 256 columns, one grey level (or an RGB ramp) per column. Alpha is applied to every pixel. */

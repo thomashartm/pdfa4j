@@ -5,14 +5,20 @@ package org.pdfa4j;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.security.SecureRandom;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import org.apache.pdfbox.cos.COSArray;
+import org.apache.pdfbox.cos.COSString;
 import org.apache.pdfbox.io.IOUtils;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.pdfa4j.internal.ColorManager;
 import org.pdfa4j.internal.ImageEncoder;
+import org.pdfa4j.internal.MetadataWriter;
 import org.pdfa4j.internal.ScanReader;
 
 /** Turns scans into a PDF. Immutable and safe to share between threads. */
@@ -23,6 +29,7 @@ public final class PdfaArchiver {
     private final Conformance conformance;
     private final PdfaValidator validator;
     private final Limits limits;
+    private final SecureRandom random = new SecureRandom();
 
     private PdfaArchiver(Builder builder) {
         this.conformance = builder.conformance;
@@ -42,12 +49,24 @@ public final class PdfaArchiver {
             for (var source : request.pages()) {
                 reader.read(source, (image, dpi) -> addPage(document, image, dpi));
             }
+            MetadataWriter.write(document, request.metadata(), conformance, Instant.now());
+            ColorManager.addOutputIntent(document);
+            setFileId(document);
             var out = new ByteArrayOutputStream();
             document.save(out);
             // shortcut: output PDF is held in memory, switch to a temp file when outputs exceed heap
             pdf = out.toByteArray();
         }
         return new ArchiveResult(pdf, validator.validate(pdf, conformance), List.of());
+    }
+
+    private void setFileId(PDDocument document) {
+        var bytes = new byte[16];
+        random.nextBytes(bytes);
+        var id = new COSArray();
+        id.add(new COSString(bytes));
+        id.add(new COSString(bytes));
+        document.getDocument().setDocumentID(id);
     }
 
     private static void addPage(PDDocument document, BufferedImage image, int dpi)
