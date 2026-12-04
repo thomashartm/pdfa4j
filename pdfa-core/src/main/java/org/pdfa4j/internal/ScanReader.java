@@ -7,6 +7,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.plugins.tiff.BaselineTIFFTagSet;
@@ -29,6 +30,7 @@ public final class ScanReader {
     // Small reads let a decoder get through only a few JPEG scans between two checks of the deadline.
     private static final int MAX_READ = 512;
     private static final int MAX_SCANS = 100; // real progressive files have about 10
+    private static final Set<String> FORMATS = Set.of("tif", "jpeg", "png");
 
     private final Limits limits;
     private final Runnable deadline;
@@ -49,11 +51,7 @@ public final class ScanReader {
     public void read(ImageSource source, PageConsumer consumer) throws IOException {
         var name = String.valueOf(source.path().getFileName());
         try (var in = new DeadlineStream(source.path().toFile(), name)) {
-            var readers = ImageIO.getImageReaders(in);
-            if (!readers.hasNext()) {
-                throw new UnsupportedInputException("Not a readable image: " + name);
-            }
-            var reader = readers.next();
+            var reader = findReader(in, name);
             try {
                 reader.setInput(in);
                 // Never count pages up front: a hostile TIFF can chain its pages in a loop.
@@ -70,6 +68,20 @@ public final class ScanReader {
                 reader.dispose();
             }
         }
+    }
+
+    /** Only the JDK's readers for these formats: a BMP can hold a whole PNG, which no limit here would see. */
+    private static ImageReader findReader(ImageInputStream in, String name) throws IOException {
+        var readers = ImageIO.getImageReaders(in);
+        while (readers.hasNext()) {
+            var reader = readers.next();
+            if (reader.getClass().getModule() == ImageIO.class.getModule()
+                    && FORMATS.contains(reader.getFormatName().toLowerCase(Locale.ROOT))) {
+                return reader;
+            }
+            reader.dispose();
+        }
+        throw new UnsupportedInputException("Not a TIFF, JPEG or PNG image: " + name);
     }
 
     private static boolean usesJpeg(ImageReader reader, int index) {
