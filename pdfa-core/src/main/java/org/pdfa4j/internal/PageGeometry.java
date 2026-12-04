@@ -6,14 +6,18 @@ import java.awt.Color;
 import java.awt.color.ColorSpace;
 import java.awt.image.BufferedImage;
 import java.awt.image.ComponentColorModel;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.TreeMap;
+import java.util.function.Consumer;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
+import org.pdfa4j.LimitExceededException;
 import org.w3c.dom.Node;
 
 /**
@@ -38,12 +42,15 @@ final class PageGeometry {
     private final int orientation;
     private final double xDpi;
     private final double yDpi;
+    private final boolean assumedDpi;
+    private byte[] jpegProfile = {};
 
     private PageGeometry(int orientation, double xDpi, double yDpi) {
         this.orientation = orientation >= 1 && orientation <= 8 ? orientation : 1;
         boolean plausible = plausible(xDpi, yDpi);
         this.xDpi = plausible ? xDpi : DEFAULT_DPI;
         this.yDpi = plausible ? yDpi : DEFAULT_DPI;
+        this.assumedDpi = !plausible;
     }
 
     // Fax scans have a low vertical resolution (98), so only the higher axis must be in range.
@@ -58,7 +65,9 @@ final class PageGeometry {
     static PageGeometry read(ImageReader reader, int index, ImageInputStream in) {
         try {
             // The JDK's JPEG metadata parser fails on common photo layouts (EXIF before JFIF, no JFIF).
-            return reader.getFormatName().equalsIgnoreCase("jpeg") ? readJpeg(in) : readMetadata(reader, index);
+            return reader.getFormatName().equalsIgnoreCase("jpeg") ? readJpeg(in, 0) : readMetadata(reader, index);
+        } catch (LimitExceededException e) {
+            throw e;
         } catch (IOException | RuntimeException e) {
             return NEUTRAL;
         }
@@ -67,6 +76,17 @@ final class PageGeometry {
     /** The resolution of the corrected page: the higher of the two, as its pixels are square. */
     int dpi() {
         return (int) Math.round(Math.max(xDpi, yDpi));
+    }
+
+    /** The colour profile of the JPEG that starts at this position; empty if there is none. */
+    static byte[] jpegProfile(ImageInputStream in, long start) {
+        try {
+            return readJpeg(in, start).jpegProfile;
+        } catch (LimitExceededException e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
+            return NEUTRAL.jpegProfile;
+        }
     }
 
     /** Pixel count after {@link #correct}, for checking limits before any pixel memory exists. */
@@ -79,14 +99,26 @@ final class PageGeometry {
                 : scaledWidth * scaledHeight;
     }
 
-    /** Puts the image on white, makes its pixels square and turns it upright; keeps its colour model otherwise. */
-    BufferedImage correct(BufferedImage image) {
-        var source = image.getColorModel().hasAlpha() ? onWhite(image) : image;
+    /** Makes the pixels of the image square and turns it upright; keeps its colour model. */
+    BufferedImage correct(BufferedImage source, Consumer<String> changes) {
         int width = source.getWidth();
         int height = source.getHeight();
         // The caller has checked the pixel limit, so the scaled sides fit an int.
         int scaledWidth = Math.toIntExact(scaled(width, xFactor()));
         int scaledHeight = Math.toIntExact(scaled(height, yFactor()));
+        if (assumedDpi) {
+            changes.accept("the file gives no usable resolution, so " + DEFAULT_DPI + " dpi was assumed");
+        }
+        if (scaledWidth != width || scaledHeight != height) {
+            changes.accept("the picture was stretched, because the file has different resolutions for width and height");
+        }
+        if (orientation != 1) {
+            changes.accept("the picture was " + switch (orientation) {
+                case 2, 4 -> "mirrored";
+                case 5, 7 -> "rotated and mirrored";
+                default -> "rotated";
+            } + ", as the file asks for");
+        }
         if (orientation == 1 && scaledWidth == width && scaledHeight == height) {
             return source;
         }
@@ -94,7 +126,7 @@ final class PageGeometry {
         int targetWidth = swapped ? scaledHeight : scaledWidth;
         int targetHeight = swapped ? scaledWidth : scaledHeight;
         var model = source.getColorModel();
-        var target = new BufferedImage(model, model.createCompatibleWritableRaster(targetWidth, targetHeight),
+        var target = new BufferedImage(model, source.getRaster().createCompatibleWritableRaster(targetWidth, targetHeight),
                 model.isAlphaPremultiplied(), null);
         // Copies raw pixels (nearest neighbour), so 1-bit images stay 1-bit and no colour is invented.
         var from = source.getRaster();
@@ -135,6 +167,20 @@ final class PageGeometry {
         return Math.round(pixels * factor);
     }
 
+    static boolean hasTransparentPixel(BufferedImage image) {
+        var model = image.getColorModel();
+        Object pixel = null;
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                pixel = image.getRaster().getDataElements(x, y, pixel);
+                if (model.getAlpha(pixel) < 255) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     static BufferedImage onWhite(BufferedImage image) {
         if (image.getColorModel() instanceof ComponentColorModel model
                 && model.getColorSpace().getType() == ColorSpace.TYPE_GRAY) {
@@ -171,7 +217,8 @@ final class PageGeometry {
                 long numerator = premultiplied
                         ? (grey[x] + max - alpha[x]) * 255 * max
                         : ((long) grey[x] * alpha[x] + (max - alpha[x]) * max) * 255;
-                out[x] = (int) ((2 * numerator + max * max) / (2 * max * max));
+                // Invalid premultiplied data (grey above alpha) would exceed white and wrap.
+                out[x] = (int) Math.min(255, (2 * numerator + max * max) / (2 * max * max));
             }
             to.setSamples(0, y, width, 1, 0, out);
         }
@@ -216,12 +263,15 @@ final class PageGeometry {
         return MM_PER_INCH / Double.parseDouble(size.getAttributes().getNamedItem("value").getNodeValue());
     }
 
-    private static PageGeometry readJpeg(ImageInputStream in) throws IOException {
+    private static PageGeometry readJpeg(ImageInputStream in, long start) throws IOException {
         long saved = in.getStreamPosition();
+        var order = in.getByteOrder();
         try {
-            in.seek(0);
+            in.setByteOrder(ByteOrder.BIG_ENDIAN); // a TIFF around the JPEG may have the other one
+            in.seek(start);
             return parseJpegHeader(in);
         } finally {
+            in.setByteOrder(order);
             in.seek(saved);
         }
     }
@@ -230,6 +280,7 @@ final class PageGeometry {
         if (in.readUnsignedShort() != 0xFFD8) {
             return NEUTRAL;
         }
+        var profile = new TreeMap<Byte, byte[]>(Byte::compareUnsigned); // the parts may come in any order
         Resolution jfif = null;
         Exif exif = null;
         boolean exifSeen = false;
@@ -252,7 +303,7 @@ final class PageGeometry {
             if (length < 0) {
                 break;
             }
-            if (code != 0xE0 && code != 0xE1) {
+            if (code < 0xE0 || code > 0xE2) {
                 in.skipBytes(length);
                 continue;
             }
@@ -263,12 +314,19 @@ final class PageGeometry {
             } else if (code == 0xE1 && !exifSeen && startsWith(data, "Exif\0\0")) {
                 exifSeen = true;
                 exif = parseExif(ByteBuffer.wrap(data, 6, data.length - 6).slice());
+            } else if (code == 0xE2 && startsWith(data, "ICC_PROFILE") && data.length > 14) {
+                // ScanReader changes the 0 behind the name. Then come the part number and the number of parts.
+                profile.put(data[12], Arrays.copyOfRange(data, 14, data.length));
             }
         }
         // A JFIF density that makes no sense (often 1x1) must not hide a good EXIF one.
         var resolution = jfif != null && plausible(jfif.x(), jfif.y()) || exif == null ? jfif : exif.resolution();
-        return new PageGeometry(exif != null ? exif.orientation() : 1,
+        var geometry = new PageGeometry(exif != null ? exif.orientation() : 1,
                 resolution != null ? resolution.x() : Double.NaN, resolution != null ? resolution.y() : Double.NaN);
+        var joined = new ByteArrayOutputStream();
+        profile.values().forEach(joined::writeBytes);
+        geometry.jpegProfile = joined.toByteArray();
+        return geometry;
     }
 
     private static boolean startsWith(byte[] data, String prefix) {
