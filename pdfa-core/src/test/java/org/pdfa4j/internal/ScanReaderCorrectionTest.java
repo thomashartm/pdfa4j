@@ -155,6 +155,16 @@ class ScanReaderCorrectionTest {
     }
 
     @Test
+    void aColourProfileSegmentWithoutContentHidesNoDpi() throws IOException {
+        var path = jpegWithJfifDensity("short.jpg", 1, 200, 200);
+        var jpeg = Files.readAllBytes(path);
+        var segment = HexFormat.of().parseHex("ffe2000e4943435f50524f46494c4500");
+        Files.write(path, ByteBuffer.allocate(jpeg.length + 16).put(jpeg, 0, 20).put(segment)
+                .put(jpeg, 20, jpeg.length - 20).array());
+        assertEquals(200, readAll(path).get(0).dpi());
+    }
+
+    @Test
     void readsDpiFromExifWhenThereIsNoJfif() throws IOException {
         var entries = "011a" + "0005" + "00000001" + "00000026" + "011b" + "0005" + "00000001" + "0000002e";
         var path = jpegWithExif("exifdpi.jpg", marked(BufferedImage.TYPE_INT_RGB), Layout.NO_JFIF,

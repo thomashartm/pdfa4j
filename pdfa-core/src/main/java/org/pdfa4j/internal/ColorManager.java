@@ -7,8 +7,8 @@ import java.awt.color.ICC_ColorSpace;
 import java.awt.color.ICC_Profile;
 import java.awt.image.BufferedImage;
 import java.awt.image.ColorConvertOp;
-import java.awt.image.ColorModel;
 import java.awt.image.ComponentColorModel;
+import java.awt.image.DataBuffer;
 import java.awt.image.IndexColorModel;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -23,42 +23,69 @@ import org.apache.pdfbox.pdmodel.graphics.color.PDOutputIntent;
 public final class ColorManager {
 
     private static final String PROFILE = "sRGB2014.icc";
-    private static final int MAX_PROFILE_BYTES = 4 << 20; // common RGB profiles have 500 bytes to 1 MB
+    static final int MAX_PROFILE_BYTES = 4 << 20; // common RGB profiles have 500 bytes to 1 MB
 
     private ColorManager() {}
 
-    static boolean needsConversion(ColorModel model) {
-        return model.getColorSpace().getType() == ColorSpace.TYPE_RGB && !model.getColorSpace().isCS_sRGB();
-    }
-
-    /** Returns the same image if it is grey or already sRGB. */
+    /** Returns the same image if it has no colour profile or is already sRGB. Grey stays grey. */
     static BufferedImage toSrgb(BufferedImage image) {
-        if (!needsConversion(image.getColorModel())) {
+        var space = image.getColorModel().getColorSpace();
+        // The JDK gives all grey pages without a profile this one space.
+        boolean grey = space.getType() == ColorSpace.TYPE_GRAY && space != ColorSpace.getInstance(ColorSpace.CS_GRAY);
+        if (!grey && (space.getType() != ColorSpace.TYPE_RGB || space.isCS_sRGB())) {
             return image;
         }
         // Much faster than drawImage, which converts pixel by pixel.
-        return new ColorConvertOp(null).filter(image, new BufferedImage(image.getWidth(), image.getHeight(),
+        var srgb = new ColorConvertOp(null).filter(image, new BufferedImage(image.getWidth(), image.getHeight(),
                 image.getColorModel().hasAlpha() ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_3BYTE_BGR));
+        return grey ? oneChannel(srgb) : srgb;
+    }
+
+    /** For grey pages: red, green and blue are the same. */
+    private static BufferedImage oneChannel(BufferedImage srgb) {
+        boolean alpha = srgb.getColorModel().hasAlpha();
+        var model = new ComponentColorModel(ColorSpace.getInstance(ColorSpace.CS_GRAY), alpha, false,
+                srgb.getTransparency(), DataBuffer.TYPE_BYTE);
+        var raster = model.createCompatibleWritableRaster(srgb.getWidth(), srgb.getHeight());
+        raster.setRect(srgb.getRaster().createChild(0, 0, srgb.getWidth(), srgb.getHeight(), 0, 0,
+                alpha ? new int[] {1, 3} : new int[] {1}));
+        return new BufferedImage(model, raster, false, null);
     }
 
     /** Like {@link #toSrgb}, with the profile that the JDK ignores. A damaged or huge profile counts as missing. */
     static BufferedImage applyPngProfile(BufferedImage image, IIOMetadata metadata) {
         var root = (IIOMetadataNode) metadata.getAsTree(metadata.getNativeMetadataFormatName());
         var chunk = (IIOMetadataNode) root.getElementsByTagName("iCCP").item(0);
-        if (chunk == null || image.getColorModel().getNumColorComponents() != 3) {
+        if (chunk == null) {
             return image;
         }
         try (var in = new InflaterInputStream(new ByteArrayInputStream((byte[]) chunk.getUserObject()))) {
             var bytes = in.readNBytes(MAX_PROFILE_BYTES + 1);
-            if (bytes.length > MAX_PROFILE_BYTES) {
-                return image;
-            }
-            var space = new ICC_ColorSpace(ICC_Profile.getInstance(bytes));
-            return image.getColorModel() instanceof IndexColorModel palette
-                    ? convertPalette(image, palette, space) : toSrgb(withSpace(image, space));
-        } catch (IOException | RuntimeException e) {
+            return bytes.length > MAX_PROFILE_BYTES ? image : applyProfile(image, bytes);
+        } catch (IOException e) {
             return image;
         }
+    }
+
+    /** Returns the same image if the profile is damaged or made for another kind of image. */
+    private static BufferedImage applyProfile(BufferedImage image, byte[] profile) {
+        try {
+            var space = new ICC_ColorSpace(ICC_Profile.getInstance(profile));
+            return image.getColorModel() instanceof IndexColorModel palette
+                    ? convertPalette(image, palette, space) : toSrgb(withSpace(image, space));
+        } catch (RuntimeException e) {
+            return image;
+        }
+    }
+
+    /** The JDK has already converted RGB pages. Those only get a new object, which shows the change. */
+    static BufferedImage applyJpegProfile(BufferedImage image, byte[] profile) {
+        if (image.getColorModel().getNumColorComponents() == 1) {
+            return applyProfile(image, profile);
+        }
+        var probe = new BufferedImage(1, 1, BufferedImage.TYPE_3BYTE_BGR);
+        return applyProfile(probe, profile) == probe ? image
+                : new BufferedImage(image.getColorModel(), image.getRaster(), false, null);
     }
 
     private static BufferedImage convertPalette(BufferedImage image, IndexColorModel palette, ColorSpace space) {

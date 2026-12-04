@@ -3,9 +3,11 @@
 package org.pdfa4j;
 
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -74,6 +76,18 @@ public final class TiffFixtures {
             writer.dispose();
         }
         return path;
+    }
+
+    /** Puts a colour profile into a JPEG, right behind the start marker. */
+    public static byte[] withProfile(byte[] jpeg, byte[] profile) throws IOException {
+        var out = new ByteArrayOutputStream();
+        out.write(jpeg, 0, 2);
+        int length = profile.length + 16;
+        out.write(new byte[] {(byte) 0xFF, (byte) 0xE2, (byte) (length >> 8), (byte) length});
+        out.write("ICC_PROFILE\0\1\1".getBytes(StandardCharsets.ISO_8859_1));
+        out.write(profile);
+        out.write(jpeg, 2, jpeg.length - 2);
+        return out.toByteArray();
     }
 
     private static TIFFField field(int tag, int type, int count, Object data) {

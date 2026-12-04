@@ -6,11 +6,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import java.awt.color.ColorSpace;
 import java.awt.color.ICC_Profile;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBuffer;
+import java.awt.image.Raster;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HexFormat;
 import java.util.List;
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -72,14 +77,25 @@ class ArchiveActionsTest {
 
         var plain = new ByteArrayOutputStream();
         ImageIO.write(new BufferedImage(40, 40, BufferedImage.TYPE_INT_RGB), "jpg", plain);
-        var jpeg = new ByteArrayOutputStream();
-        jpeg.write(plain.toByteArray(), 0, 20);
-        int length = PROFILE.length + 16;
-        jpeg.write(new byte[] {(byte) 0xFF, (byte) 0xE2, (byte) (length >> 8), (byte) length});
-        jpeg.write("ICC_PROFILE\0\1\1".getBytes());
-        jpeg.write(PROFILE);
-        jpeg.write(plain.toByteArray(), 20, plain.size() - 20);
-        var path = Files.write(dir.resolve("icc.jpg"), jpeg.toByteArray());
+        var path = Files.write(dir.resolve("icc.jpg"), TiffFixtures.withProfile(plain.toByteArray(), PROFILE));
+        assertEquals(List.of("Page 1: " + SRGB, "Page 1: " + DPI, "Page 1: " + JPEG), actions(null, path));
+    }
+
+    @Test
+    void listsConvertedColoursOfAJpegStoredAsRgb() throws IOException {
+        var plain = new ByteArrayOutputStream();
+        var writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+        try (var out = ImageIO.createImageOutputStream(plain)) {
+            writer.setOutput(out);
+            // A raster is stored as it is. Without a JFIF marker, the Adobe marker below says that it is RGB.
+            writer.write(null, new IIOImage(Raster.createInterleavedRaster(DataBuffer.TYPE_BYTE, 40, 40, 3, null),
+                    null, null), null);
+        } finally {
+            writer.dispose();
+        }
+        var adobe = HexFormat.of().parseHex("ffd8ffee000e41646f626500640000000000");
+        var rgb = ByteBuffer.allocate(plain.size() + 16).put(adobe).put(plain.toByteArray(), 2, plain.size() - 2).array();
+        var path = Files.write(dir.resolve("rgb.jpg"), TiffFixtures.withProfile(rgb, PROFILE));
         assertEquals(List.of("Page 1: " + SRGB, "Page 1: " + DPI, "Page 1: " + JPEG), actions(null, path));
     }
 
