@@ -78,16 +78,38 @@ public final class TiffFixtures {
         return path;
     }
 
-    /** Puts a colour profile into a JPEG, right behind the start marker. */
+    /** Puts a colour profile into a JPEG, right behind the start marker: in two parts, the second one first. */
     public static byte[] withProfile(byte[] jpeg, byte[] profile) throws IOException {
         var out = new ByteArrayOutputStream();
         out.write(jpeg, 0, 2);
-        int length = profile.length + 16;
-        out.write(new byte[] {(byte) 0xFF, (byte) 0xE2, (byte) (length >> 8), (byte) length});
-        out.write("ICC_PROFILE\0\1\1".getBytes(StandardCharsets.ISO_8859_1));
-        out.write(profile);
+        int half = profile.length / 2;
+        for (int part = 2; part > 0; part--) {
+            var data = part == 1 ? Arrays.copyOf(profile, half) : Arrays.copyOfRange(profile, half, profile.length);
+            int length = data.length + 16;
+            out.write(new byte[] {(byte) 0xFF, (byte) 0xE2, (byte) (length >> 8), (byte) length});
+            out.write("ICC_PROFILE\0".getBytes(StandardCharsets.ISO_8859_1));
+            out.write(new byte[] {(byte) part, 2});
+            out.write(data);
+        }
         out.write(jpeg, 2, jpeg.length - 2);
         return out.toByteArray();
+    }
+
+    /** Adds one tag to a colour profile. */
+    public static byte[] withTag(byte[] profile, String tag, ByteBuffer content) {
+        // The new table entry moves everything behind it by 12 bytes.
+        var old = ByteBuffer.wrap(profile);
+        int count = old.getInt(128);
+        int start = profile.length + 12 + 3 & ~3;
+        var out = ByteBuffer.allocate(start + content.capacity());
+        out.put(profile, 0, 128).putInt(count + 1);
+        for (int entry = 132; entry < 132 + 12 * count; entry += 12) {
+            out.putInt(old.getInt(entry)).putInt(old.getInt(entry + 4) + 12).putInt(old.getInt(entry + 8));
+        }
+        out.put(tag.getBytes(StandardCharsets.ISO_8859_1)).putInt(start).putInt(content.capacity());
+        out.put(profile, 132 + 12 * count, profile.length - 132 - 12 * count);
+        out.put(start, content.array()).putInt(0, out.capacity());
+        return out.array();
     }
 
     private static TIFFField field(int tag, int type, int count, Object data) {

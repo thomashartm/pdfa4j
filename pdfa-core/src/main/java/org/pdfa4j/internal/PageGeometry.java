@@ -13,6 +13,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
@@ -64,7 +65,7 @@ final class PageGeometry {
     static PageGeometry read(ImageReader reader, int index, ImageInputStream in) {
         try {
             // The JDK's JPEG metadata parser fails on common photo layouts (EXIF before JFIF, no JFIF).
-            return reader.getFormatName().equalsIgnoreCase("jpeg") ? readJpeg(in) : readMetadata(reader, index);
+            return reader.getFormatName().equalsIgnoreCase("jpeg") ? readJpeg(in, 0) : readMetadata(reader, index);
         } catch (LimitExceededException e) {
             throw e;
         } catch (IOException | RuntimeException e) {
@@ -77,9 +78,15 @@ final class PageGeometry {
         return (int) Math.round(Math.max(xDpi, yDpi));
     }
 
-    /** The colour profile of a JPEG; empty if there is none. */
-    byte[] jpegProfile() {
-        return jpegProfile;
+    /** The colour profile of the JPEG that starts at this position; empty if there is none. */
+    static byte[] jpegProfile(ImageInputStream in, long start) {
+        try {
+            return readJpeg(in, start).jpegProfile;
+        } catch (LimitExceededException e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
+            return NEUTRAL.jpegProfile;
+        }
     }
 
     /** Pixel count after {@link #correct}, for checking limits before any pixel memory exists. */
@@ -256,12 +263,15 @@ final class PageGeometry {
         return MM_PER_INCH / Double.parseDouble(size.getAttributes().getNamedItem("value").getNodeValue());
     }
 
-    private static PageGeometry readJpeg(ImageInputStream in) throws IOException {
+    private static PageGeometry readJpeg(ImageInputStream in, long start) throws IOException {
         long saved = in.getStreamPosition();
+        var order = in.getByteOrder();
         try {
-            in.seek(0);
+            in.setByteOrder(ByteOrder.BIG_ENDIAN); // a TIFF around the JPEG may have the other one
+            in.seek(start);
             return parseJpegHeader(in);
         } finally {
+            in.setByteOrder(order);
             in.seek(saved);
         }
     }
@@ -270,7 +280,7 @@ final class PageGeometry {
         if (in.readUnsignedShort() != 0xFFD8) {
             return NEUTRAL;
         }
-        var profile = new ByteArrayOutputStream();
+        var profile = new TreeMap<Byte, byte[]>(Byte::compareUnsigned); // the parts may come in any order
         Resolution jfif = null;
         Exif exif = null;
         boolean exifSeen = false;
@@ -304,16 +314,18 @@ final class PageGeometry {
             } else if (code == 0xE1 && !exifSeen && startsWith(data, "Exif\0\0")) {
                 exifSeen = true;
                 exif = parseExif(ByteBuffer.wrap(data, 6, data.length - 6).slice());
-            } else if (code == 0xE2 && startsWith(data, "ICC_PROFILE\0") && data.length > 14
-                    && profile.size() < ColorManager.MAX_PROFILE_BYTES) {
-                profile.write(data, 14, data.length - 14); // after the part number and the number of parts
+            } else if (code == 0xE2 && startsWith(data, "ICC_PROFILE") && data.length > 14) {
+                // ScanReader changes the 0 behind the name. Then come the part number and the number of parts.
+                profile.put(data[12], Arrays.copyOfRange(data, 14, data.length));
             }
         }
         // A JFIF density that makes no sense (often 1x1) must not hide a good EXIF one.
         var resolution = jfif != null && plausible(jfif.x(), jfif.y()) || exif == null ? jfif : exif.resolution();
         var geometry = new PageGeometry(exif != null ? exif.orientation() : 1,
                 resolution != null ? resolution.x() : Double.NaN, resolution != null ? resolution.y() : Double.NaN);
-        geometry.jpegProfile = profile.toByteArray();
+        var joined = new ByteArrayOutputStream();
+        profile.values().forEach(joined::writeBytes);
+        geometry.jpegProfile = joined.toByteArray();
         return geometry;
     }
 

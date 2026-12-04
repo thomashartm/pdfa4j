@@ -12,6 +12,7 @@ import java.awt.image.DataBuffer;
 import java.awt.image.IndexColorModel;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.zip.InflaterInputStream;
 import javax.imageio.metadata.IIOMetadata;
@@ -23,7 +24,7 @@ import org.apache.pdfbox.pdmodel.graphics.color.PDOutputIntent;
 public final class ColorManager {
 
     private static final String PROFILE = "sRGB2014.icc";
-    static final int MAX_PROFILE_BYTES = 4 << 20; // common RGB profiles have 500 bytes to 1 MB
+    private static final int MAX_PROFILE_BYTES = 4 << 20; // common RGB profiles have 500 bytes to 1 MB
 
     private ColorManager() {}
 
@@ -32,7 +33,7 @@ public final class ColorManager {
         var space = image.getColorModel().getColorSpace();
         // The JDK gives all grey pages without a profile this one space.
         boolean grey = space.getType() == ColorSpace.TYPE_GRAY && space != ColorSpace.getInstance(ColorSpace.CS_GRAY);
-        if (!grey && (space.getType() != ColorSpace.TYPE_RGB || space.isCS_sRGB())) {
+        if (!grey && (space.getType() == ColorSpace.TYPE_GRAY || space.isCS_sRGB())) {
             return image;
         }
         // Much faster than drawImage, which converts pixel by pixel.
@@ -52,40 +53,67 @@ public final class ColorManager {
         return new BufferedImage(model, raster, false, null);
     }
 
-    /** Like {@link #toSrgb}, with the profile that the JDK ignores. A damaged or huge profile counts as missing. */
-    static BufferedImage applyPngProfile(BufferedImage image, IIOMetadata metadata) {
+    /** The profile that the JDK ignores; empty if it is missing, damaged or harmful. */
+    static byte[] pngProfile(IIOMetadata metadata) {
         var root = (IIOMetadataNode) metadata.getAsTree(metadata.getNativeMetadataFormatName());
         var chunk = (IIOMetadataNode) root.getElementsByTagName("iCCP").item(0);
-        if (chunk == null) {
-            return image;
+        if (chunk != null) {
+            try (var in = new InflaterInputStream(new ByteArrayInputStream((byte[]) chunk.getUserObject()))) {
+                var profile = in.readNBytes(MAX_PROFILE_BYTES + 1);
+                return isHarmful(profile) ? new byte[0] : profile;
+            } catch (IOException e) {
+                // counts as missing
+            }
         }
-        try (var in = new InflaterInputStream(new ByteArrayInputStream((byte[]) chunk.getUserObject()))) {
-            var bytes = in.readNBytes(MAX_PROFILE_BYTES + 1);
-            return bytes.length > MAX_PROFILE_BYTES ? image : applyProfile(image, bytes);
-        } catch (IOException e) {
-            return image;
+        return new byte[0];
+    }
+
+    /**
+     * Tells if a profile can block the thread or fill the memory, both outside the control of Java: processing steps
+     * (tags D2B and B2D) can repeat without end, and a lookup table can claim to be larger than its file.
+     */
+    static boolean isHarmful(byte[] profile) {
+        var data = ByteBuffer.wrap(profile);
+        for (int entry = 132; entry + 12 <= profile.length && (entry - 132) / 12 < data.getInt(128); entry += 12) {
+            int tag = data.getInt(entry) >>> 8;
+            if (tag == 0x443242 || tag == 0x423244 // D2B, B2D
+                    || (tag == 0x413242 || tag == 0x423241) // A2B, B2A
+                            && tableSize(data, data.getInt(entry + 4)) > profile.length) {
+                return true;
+            }
+        }
+        return profile.length > MAX_PROFILE_BYTES;
+    }
+
+    private static double tableSize(ByteBuffer data, int start) {
+        try {
+            boolean oneSide = data.get(start) == 'm' && data.get(start + 1) == 'f'; // mft1, mft2: all sides are equal
+            int sides = oneSide ? start + 10 : start + data.getInt(start + 24);
+            if (sides == start) {
+                return 0; // only curves
+            }
+            double size = data.get(start + 9) & 255;
+            for (int i = 0; i < data.get(start + 8); i++) {
+                size *= data.get(oneSide ? sides : sides + i) & 255;
+            }
+            return size;
+        } catch (IndexOutOfBoundsException e) {
+            return 0; // the JDK ignores it too
         }
     }
 
-    /** Returns the same image if the profile is damaged or made for another kind of image. */
-    private static BufferedImage applyProfile(BufferedImage image, byte[] profile) {
+    /** Returns the same image if the profile is missing, damaged or made for another kind of image. */
+    static BufferedImage applyProfile(BufferedImage image, byte[] profile) {
         try {
             var space = new ICC_ColorSpace(ICC_Profile.getInstance(profile));
+            if (space.getType() != ColorSpace.TYPE_RGB && space.getType() != ColorSpace.TYPE_GRAY) {
+                return image;
+            }
             return image.getColorModel() instanceof IndexColorModel palette
                     ? convertPalette(image, palette, space) : toSrgb(withSpace(image, space));
         } catch (RuntimeException e) {
             return image;
         }
-    }
-
-    /** The JDK has already converted RGB pages. Those only get a new object, which shows the change. */
-    static BufferedImage applyJpegProfile(BufferedImage image, byte[] profile) {
-        if (image.getColorModel().getNumColorComponents() == 1) {
-            return applyProfile(image, profile);
-        }
-        var probe = new BufferedImage(1, 1, BufferedImage.TYPE_3BYTE_BGR);
-        return applyProfile(probe, profile) == probe ? image
-                : new BufferedImage(image.getColorModel(), image.getRaster(), false, null);
     }
 
     private static BufferedImage convertPalette(BufferedImage image, IndexColorModel palette, ColorSpace space) {

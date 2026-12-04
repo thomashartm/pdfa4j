@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.plugins.tiff.BaselineTIFFTagSet;
@@ -67,9 +68,9 @@ public final class ScanReader {
                 // Never count pages up front: a hostile TIFF can chain its pages in a loop.
                 // Only TIFF has pages. Phone JPEGs often carry a second image (preview, HDR map) behind the first.
                 boolean multiPage = reader.getFormatName().toLowerCase(Locale.ROOT).startsWith("tif");
+                in.hideProfiles = !reader.getFormatName().equalsIgnoreCase("png");
                 for (int i = 0; (i == 0 || multiPage) && hasPage(reader, i, name); i++) {
                     var geometry = PageGeometry.read(reader, i, in);
-                    in.checkJpeg = multiPage && usesJpeg(reader, i);
                     var image = decode(reader, i, name, in, geometry);
                     in.checkJpeg = false;
                     consumer.accept(image, geometry.dpi());
@@ -94,15 +95,34 @@ public final class ScanReader {
         throw new UnsupportedInputException("Not a TIFF, JPEG or PNG image: " + name);
     }
 
-    private static boolean usesJpeg(ImageReader reader, int index) {
-        try {
-            var compression = TIFFDirectory.createFromMetadata(reader.getImageMetadata(index))
-                    .getTIFFField(BaselineTIFFTagSet.TAG_COMPRESSION);
-            return compression != null && (compression.getAsLong(0) == 6 || compression.getAsLong(0) == 7);
-        } catch (LimitExceededException e) {
-            throw e;
-        } catch (IOException | RuntimeException e) {
-            return true; // unknown: the safe side is to check
+    /** Refuses harmful colour profiles. Returns the first one in the JPEG data of the page, if any. */
+    private static byte[] readProfile(ImageReader reader, int index, String name, DeadlineStream in) throws IOException {
+        long start = 0;
+        if (!reader.getFormatName().equalsIgnoreCase("jpeg")) {
+            var tags = TIFFDirectory.createFromMetadata(reader.getImageMetadata(index));
+            var profile = tags.getTIFFField(BaselineTIFFTagSet.TAG_ICC_PROFILE);
+            if (profile != null && profile.getData() instanceof byte[] bytes) {
+                refuseHarmful(bytes, index, name);
+            }
+            var compression = tags.getTIFFField(BaselineTIFFTagSet.TAG_COMPRESSION);
+            in.checkJpeg = compression != null && (compression.getAsLong(0) == 6 || compression.getAsLong(0) == 7);
+            var offsets = IntStream.of(BaselineTIFFTagSet.TAG_JPEG_INTERCHANGE_FORMAT,
+                    BaselineTIFFTagSet.TAG_STRIP_OFFSETS, BaselineTIFFTagSet.TAG_TILE_OFFSETS)
+                    .mapToObj(tags::getTIFFField).filter(Objects::nonNull).findFirst();
+            if (!in.checkJpeg || offsets.isEmpty()) {
+                return new byte[0];
+            }
+            start = offsets.get().getAsLong(0);
+        }
+        var profile = PageGeometry.jpegProfile(in, start);
+        refuseHarmful(profile, index, name);
+        return profile;
+    }
+
+    private static void refuseHarmful(byte[] profile, int index, String name) {
+        if (ColorManager.isHarmful(profile)) {
+            throw new UnsupportedInputException(name + " page " + (index + 1)
+                    + " has a colour profile that can take too much time or memory");
         }
     }
 
@@ -122,7 +142,7 @@ public final class ScanReader {
     }
 
     private BufferedImage decode(
-            ImageReader reader, int index, String name, ImageInputStream in, PageGeometry geometry) {
+            ImageReader reader, int index, String name, DeadlineStream in, PageGeometry geometry) {
         try {
             // Header check first: a hostile file must not make us allocate the pixels.
             long pixels = geometry.correctedPixels(reader.getWidth(index), reader.getHeight(index));
@@ -134,6 +154,8 @@ public final class ScanReader {
                 throw new LimitExceededException(
                         name + " page " + (index + 1) + " has " + pixels + " pixels, limit is " + limits.maxPixelsPerPage());
             }
+            var profile = reader.getFormatName().equalsIgnoreCase("png")
+                    ? ColorManager.pngProfile(reader.getImageMetadata(index)) : readProfile(reader, index, name, in);
             checkColours(reader, index, name);
             var image = reader.read(index);
             if (reader.getFormatName().equalsIgnoreCase("jpeg") && !endsWithEoi(in)) {
@@ -141,19 +163,15 @@ public final class ScanReader {
                 throw new IOException("JPEG has no end-of-image marker");
             }
             // Nested, so that no variable keeps an older copy of the page in memory.
-            return geometry.correct(onWhite(toSrgb(image, reader, index, geometry)), changes);
+            return geometry.correct(onWhite(toSrgb(image, profile)), changes);
         } catch (IOException | RuntimeException e) {
             throw unreadable(name, index, e);
         }
     }
 
-    private BufferedImage toSrgb(BufferedImage image, ImageReader reader, int index, PageGeometry geometry)
-            throws IOException {
-        var srgb = switch (reader.getFormatName().toLowerCase(Locale.ROOT)) {
-            case "png" -> ColorManager.applyPngProfile(image, reader.getImageMetadata(index));
-            case "jpeg" -> ColorManager.applyJpegProfile(image, geometry.jpegProfile());
-            default -> ColorManager.toSrgb(image);
-        };
+    private BufferedImage toSrgb(BufferedImage image, byte[] profile) {
+        // The second call is for the profile of a TIFF, which the JDK has put into the image.
+        var srgb = ColorManager.toSrgb(ColorManager.applyProfile(image, profile));
         if (srgb != image) {
             changes.accept("the colours were converted to sRGB");
         }
@@ -215,6 +233,7 @@ public final class ScanReader {
     private final class DeadlineStream extends FileImageInputStream {
         private final String name;
         boolean checkJpeg;
+        boolean hideProfiles;
         private int scans;
         // The last 10 bytes, which is the length of a frame header up to its component count.
         private long marker;
@@ -235,18 +254,15 @@ public final class ScanReader {
         public int read() throws IOException {
             deadline.run();
             int b = super.read();
-            if (b >= 0 && checkJpeg) {
-                check(b);
-            }
-            return b;
+            return b < 0 ? b : check(b);
         }
 
         @Override
         public int read(byte[] b, int off, int len) throws IOException {
             deadline.run();
             int n = super.read(b, off, Math.min(len, MAX_READ));
-            for (int i = 0; checkJpeg && i < n; i++) {
-                check(b[off + i] & 255);
+            for (int i = off; i < off + n; i++) {
+                b[i] = (byte) check(b[i] & 255);
             }
             return n;
         }
@@ -260,14 +276,28 @@ public final class ScanReader {
             super.readFully(b, off, len);
             scans = 0;
             for (int i = 0; checkJpeg && i < b.length; i++) {
-                check(b[i] & 255);
+                b[i] = (byte) check(b[i] & 255);
             }
         }
 
-        // Entropy-coded data never holds these markers: a stray FF is always followed by 00.
-        private void check(int b) {
+        /**
+         * Returns the byte to pass on. The JDK applies every profile that it finds in JPEG data, without a limit, so it
+         * must not recognise their header "ICC_PROFILE" and 0: the 0 becomes 1.
+         */
+        private int check(int b) {
             marker = (marker << 8 | fields >>> 56) & 0xFFFF;
             fields = fields << 8 | b;
+            if (hideProfiles && fields == 0x50524F46494C4500L && marker == 0x435F) {
+                return 1;
+            }
+            if (checkJpeg) {
+                checkMarker();
+            }
+            return b;
+        }
+
+        // Entropy-coded data never holds these markers: a stray FF is always followed by 00.
+        private void checkMarker() {
             if ((fields & 0xFFFF) == 0xFFDA && ++scans > MAX_SCANS) {
                 throw new LimitExceededException(name + " has more than " + MAX_SCANS + " JPEG scans in one strip");
             }
