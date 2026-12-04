@@ -134,7 +134,7 @@ final class PageGeometry {
         return Math.round(pixels * factor);
     }
 
-    private static BufferedImage onWhite(BufferedImage image) {
+    static BufferedImage onWhite(BufferedImage image) {
         if (image.getColorModel() instanceof ComponentColorModel model
                 && model.getColorSpace().getType() == ColorSpace.TYPE_GRAY) {
             return greyOnWhite(image, model);
@@ -157,7 +157,7 @@ final class PageGeometry {
         var from = image.getRaster();
         var to = flat.getRaster();
         int width = image.getWidth();
-        double max = (1L << model.getComponentSize(0)) - 1;
+        long max = (1L << model.getComponentSize(0)) - 1;
         boolean premultiplied = model.isAlphaPremultiplied();
         var grey = new int[width];
         var alpha = new int[width];
@@ -166,8 +166,11 @@ final class PageGeometry {
             from.getSamples(0, y, width, 1, 0, grey);
             from.getSamples(0, y, width, 1, 1, alpha);
             for (int x = 0; x < width; x++) {
-                double covered = premultiplied ? grey[x] : grey[x] * alpha[x] / max;
-                out[x] = (int) Math.round((covered + (max - alpha[x])) * 255 / max);
+                // Integer arithmetic in long (16-bit products overflow int), rounded half up.
+                long numerator = premultiplied
+                        ? (grey[x] + max - alpha[x]) * 255 * max
+                        : ((long) grey[x] * alpha[x] + (max - alpha[x]) * max) * 255;
+                out[x] = (int) ((2 * numerator + max * max) / (2 * max * max));
             }
             to.setSamples(0, y, width, 1, 0, out);
         }
