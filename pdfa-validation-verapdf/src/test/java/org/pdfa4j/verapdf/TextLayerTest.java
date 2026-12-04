@@ -208,7 +208,9 @@ class TextLayerTest {
                 (page, dpi) -> List.of(new OcrWord("\u8ACB\u6C42\u66F8", 100, 100, 300, 60)));
         assertTrue(result.validation().compliant(), result.validation().failedRules().toString());
         assertEquals(1, result.actions().size());
-        assertTrue(!new String(bytes(result), java.nio.charset.StandardCharsets.ISO_8859_1).contains("/FontFile"));
+        assertTrue(!hasEmbeddedFont(result));
+        var known = archive(Conformance.PDFA_3U, 1, (page, dpi) -> List.of(new OcrWord("Total", 100, 100, 300, 60)));
+        assertTrue(hasEmbeddedFont(known));
     }
 
     private ArchiveResult archive(Conformance level, int pages, OcrEngine engine) throws Exception {
@@ -221,6 +223,19 @@ class TextLayerTest {
         }
         return PdfaArchiver.builder().conformance(level).validator(new VeraPdfValidator()).ocrEngine(engine)
                 .build().archive(request.build());
+    }
+
+    private static boolean hasEmbeddedFont(ArchiveResult result) throws Exception {
+        try (var doc = Loader.loadPDF(bytes(result))) {
+            for (var page : doc.getPages()) {
+                for (var name : page.getResources().getFontNames()) {
+                    if (page.getResources().getFont(name).isEmbedded()) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
     }
 
     private static byte[] bytes(ArchiveResult result) throws Exception {

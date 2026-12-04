@@ -36,6 +36,7 @@ public final class TextLayer {
         float scale = 72f / dpi;
         float pageHeight = pixelHeight * scale;
         var page = new Rectangle(0, 0, pixelWidth, pixelHeight);
+        int skipped = 0;
         for (var ocr : words) {
             // Cut the box to the page: a huge box would break the PDF limits for numbers.
             var box = page.intersection(new Rectangle(ocr.x(), ocr.y(), ocr.width(), ocr.height()));
@@ -50,8 +51,7 @@ public final class TextLayer {
                 // Encoding fails before anything is written, so the content stream stays valid.
                 natural = f.getStringWidth(word.text()) / 1000f * size;
             } catch (IllegalArgumentException e) {
-                // The log has no word: scans hold personal data.
-                LOG.warn("Skipped a word with a character the font lacks on page {}", pageNumber);
+                skipped++;
                 actions.add("Skipped word on page " + pageNumber + ": " + word.text());
                 continue;
             }
@@ -67,6 +67,10 @@ public final class TextLayer {
             // The trailing space keeps close words apart in extracted text. It is not part of the width.
             content.showText(word.text() + " ");
             content.endText();
+        }
+        if (skipped > 0) {
+            // The log has no words: scans hold personal data.
+            LOG.warn("Skipped {} words with a character the font lacks on page {}", skipped, pageNumber);
         }
     }
 
