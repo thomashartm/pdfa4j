@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.pdfa4j.verapdf;
+
+import java.io.ByteArrayInputStream;
+import java.util.List;
+import org.pdfa4j.Conformance;
+import org.pdfa4j.PdfaValidator;
+import org.pdfa4j.ValidationReport;
+import org.pdfa4j.ValidationReport.Status;
+import org.verapdf.gf.foundry.VeraGreenfieldFoundryProvider;
+import org.verapdf.pdfa.Foundries;
+import org.verapdf.pdfa.flavours.PDFAFlavour;
+
+public final class VeraPdfValidator implements PdfaValidator {
+
+    static {
+        // veraPDF needs one process-wide initialisation before the first parser is created.
+        VeraGreenfieldFoundryProvider.initialise();
+    }
+
+    @Override
+    public ValidationReport validate(byte[] pdf, Conformance conformance) {
+        var flavour = conformance == Conformance.PDFA_3U ? PDFAFlavour.PDFA_3_U : PDFAFlavour.PDFA_3_B;
+        try (var parser = Foundries.defaultInstance().createParser(new ByteArrayInputStream(pdf), flavour);
+                var validator = Foundries.defaultInstance().createValidator(flavour, false)) {
+            var result = validator.validate(parser);
+            List<String> failed = result.getFailedChecks().keySet().stream()
+                    .map(rule -> rule.getClause() + "-" + rule.getTestNumber())
+                    .sorted()
+                    .toList();
+            return new ValidationReport(
+                    result.isCompliant() ? Status.COMPLIANT : Status.NON_COMPLIANT, conformance, failed);
+        } catch (Exception e) {
+            throw new IllegalStateException("veraPDF validation failed", e);
+        }
+    }
+}
