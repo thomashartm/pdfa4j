@@ -111,7 +111,7 @@ public final class PdfaArchiver {
         var xObject = ImageEncoder.encode(document, image);
         try (var content = new PDPageContentStream(document, page)) {
             content.drawImage(xObject, 0, 0, width, height);
-            textLayer.write(content, words, height, dpi);
+            textLayer.write(content, words, image.getWidth(), image.getHeight(), dpi);
         }
     }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.pdfa4j.internal;
 
+import java.awt.Rectangle;
 import java.io.IOException;
 import java.util.List;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -24,11 +25,16 @@ public final class TextLayer {
         this.document = document;
     }
 
-    public void write(PDPageContentStream content, List<OcrWord> words, float pageHeight, int dpi)
+    public void write(PDPageContentStream content, List<OcrWord> words, int pixelWidth, int pixelHeight, int dpi)
             throws IOException {
         float scale = 72f / dpi;
-        for (var word : words) {
-            if (word.text().isBlank() || word.width() <= 0 || word.height() <= 0) {
+        float pageHeight = pixelHeight * scale;
+        var page = new Rectangle(0, 0, pixelWidth, pixelHeight);
+        for (var ocr : words) {
+            // Cut the box to the page: a huge box would break the PDF limits for numbers.
+            var box = page.intersection(new Rectangle(ocr.x(), ocr.y(), ocr.width(), ocr.height()));
+            var word = new OcrWord(ocr.text(), box.x, box.y, box.width, box.height);
+            if (word.text().isBlank() || box.isEmpty()) {
                 continue;
             }
             var f = font();
@@ -43,7 +49,8 @@ public final class TextLayer {
             content.setFont(f, size);
             content.setHorizontalScaling(100f * word.width() * scale / natural);
             content.setTextMatrix(Matrix.getTranslateInstance(word.x() * scale, baseline));
-            content.showText(word.text());
+            // The trailing space keeps close words apart in extracted text. It is not part of the width.
+            content.showText(word.text() + " ");
             content.endText();
         }
     }

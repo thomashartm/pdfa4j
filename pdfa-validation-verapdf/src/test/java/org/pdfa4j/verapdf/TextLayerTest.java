@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.pdfa4j.ArchiveRequest;
 import org.pdfa4j.ArchiveResult;
 import org.pdfa4j.Conformance;
@@ -56,7 +57,7 @@ class TextLayerTest {
             }.getText(doc);
         }
         var first = positions.get(0);
-        var last = positions.get(positions.size() - 1);
+        var last = positions.stream().filter(p -> !p.getUnicode().isBlank()).reduce((a, b) -> b).orElseThrow();
         assertEquals(72, first.getX(), 1);
         assertEquals(216, last.getX() + last.getWidth(), 1);
         assertTrue(first.getY() >= 144 && first.getY() <= 158.4, "baseline " + first.getY());
@@ -92,14 +93,86 @@ class TextLayerTest {
     void slowOcrStopsBeforeTheTextIsWritten() throws Exception {
         Path scan = dir.resolve("slow.png");
         ImageIO.write(new BufferedImage(100, 100, BufferedImage.TYPE_BYTE_GRAY), "png", scan.toFile());
+        var read = new java.util.concurrent.atomic.AtomicBoolean();
+        var words = new java.util.AbstractList<OcrWord>() {
+            @Override
+            public OcrWord get(int index) {
+                read.set(true);
+                return new OcrWord("late", 1, 1, 10, 10);
+            }
+
+            @Override
+            public int size() {
+                read.set(true);
+                return 1;
+            }
+        };
         var archiver = PdfaArchiver.builder().validator(new VeraPdfValidator())
                 .limits(new org.pdfa4j.Limits(10, 10_000_000L, java.time.Duration.ofMillis(200)))
                 .ocrEngine((page, dpi) -> {
                     java.util.concurrent.locks.LockSupport.parkNanos(400_000_000L);
-                    return List.of(new OcrWord("late", 1, 1, 10, 10));
+                    return words;
                 }).build();
         org.junit.jupiter.api.Assertions.assertThrows(org.pdfa4j.LimitExceededException.class,
                 () -> archiver.archive(ArchiveRequest.builder().addPages(ImageSource.of(scan)).build()));
+        assertTrue(!read.get(), "the words were read after the time was up");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 6, 10})
+    void closeWordsStaySeparate(int gap) throws Exception {
+        var words = new ArrayList<OcrWord>();
+        int x = 100;
+        for (var w : new String[] {"Das", "ist", "ein", "Test"}) {
+            int width = 40 * w.length();
+            words.add(new OcrWord(w, x, 100, width, 60));
+            x += width + gap;
+        }
+        var result = archive(Conformance.PDFA_3U, 1, (page, dpi) -> words);
+        assertTrue(result.validation().compliant(), result.validation().failedRules().toString());
+        assertEquals("Das ist ein Test", text(result).trim());
+    }
+
+    @Test
+    void wordsOfDifferentHeightAndLinesStayInOrder() throws Exception {
+        var result = archive(Conformance.PDFA_3U, 1, (page, dpi) -> List.of(
+                new OcrWord("Ich", 100, 100, 120, 60), new OcrWord("an", 226, 120, 80, 40),
+                new OcrWord("Tag", 312, 100, 120, 60), new OcrWord("gypsum", 438, 90, 240, 80),
+                new OcrWord("ende", 684, 100, 160, 60),
+                new OcrWord("Zweite", 100, 300, 240, 60), new OcrWord("Zeile", 346, 300, 200, 60)));
+        assertTrue(result.validation().compliant(), result.validation().failedRules().toString());
+        assertEquals("Ich an Tag gypsum ende Zweite Zeile", text(result).trim().replaceAll("\\s+", " "));
+        assertTrue(!text(result).contains("  "), text(result));
+    }
+
+    @Test
+    void badBoxesAreCutToThePage() throws Exception {
+        var result = archive(Conformance.PDFA_3U, 1, (page, dpi) -> List.of(
+                new OcrWord("Huge", 0, 100, Integer.MAX_VALUE, 60),
+                new OcrWord("Partly", 2400, 200, 400, 60),
+                new OcrWord("Outside", 5000, 300, 400, 60),
+                new OcrWord("Below", 100, 9000, 400, 60),
+                new OcrWord("Overflow", Integer.MAX_VALUE - 5, 400, 400, 60),
+                new OcrWord("Inside", 100, 500, 400, 60)));
+        assertTrue(result.validation().compliant(), result.validation().failedRules().toString());
+        var text = text(result);
+        assertTrue(text.contains("Inside") && text.contains("Huge") && text.contains("Partly"), text);
+        assertTrue(!text.contains("Outside") && !text.contains("Below") && !text.contains("Overflow"), text);
+    }
+
+    @Test
+    void unicodeComesBackUnchanged() throws Exception {
+        var words = List.of("u\u0308", "\u20AC", "\u2013", "\u201E\u201C", "\u0391\u03B2\u03B3", "\u0416\u0443\u043A");
+        var boxes = new ArrayList<OcrWord>();
+        for (int i = 0; i < words.size(); i++) {
+            boxes.add(new OcrWord(words.get(i), 100, 100 + 100 * i, 300, 60));
+        }
+        var result = archive(Conformance.PDFA_3U, 1, (page, dpi) -> boxes);
+        assertTrue(result.validation().compliant(), result.validation().failedRules().toString());
+        var text = text(result);
+        for (var w : words) {
+            assertTrue(text.contains(w), w + " missing in " + text);
+        }
     }
 
     private ArchiveResult archive(Conformance level, int pages, OcrEngine engine) throws Exception {
