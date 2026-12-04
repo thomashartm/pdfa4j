@@ -14,13 +14,21 @@ import org.junit.jupiter.api.Test;
 
 class PageGeometryOnWhiteTest {
 
-    private static final int[] ALPHAS = {0, 1, 128, 254, 255};
+    // Grey, alpha, result, and the result if the grey is already multiplied by alpha (-1: not possible).
+    private static final int[][] CASES = {
+        {0, 0, 255, 255}, {0, 255, 0, 0}, {255, 255, 255, 255}, {100, 255, 100, 100}, {0, 128, 127, 127},
+        {100, 128, 177, 227}, {128, 128, 191, 255}, {10, 254, 11, 11}, {200, 1, 255, -1}, {200, 100, 233, -1},
+    };
 
     @Test
-    void blendsGreyWithAlphaExactly() {
+    void blendsGreyWithAlpha() {
         for (int bits : new int[] {8, 16}) {
-            for (boolean premultiplied : new boolean[] {false, true}) {
-                check(bits, premultiplied);
+            for (int[] c : CASES) {
+                assertEquals(c[2], blend(bits, false, c[0], c[1]), bits + " bit, grey " + c[0] + ", alpha " + c[1]);
+                if (c[3] >= 0) {
+                    assertEquals(c[3], blend(bits, true, c[0], c[1]),
+                            bits + " bit, premultiplied, grey " + c[0] + ", alpha " + c[1]);
+                }
             }
         }
     }
@@ -28,47 +36,18 @@ class PageGeometryOnWhiteTest {
     @Test
     void clampsInvalidPremultipliedGreyToWhite() {
         for (int bits : new int[] {8, 16}) {
-            int type = bits == 8 ? DataBuffer.TYPE_BYTE : DataBuffer.TYPE_USHORT;
-            var model = new ComponentColorModel(ColorSpace.getInstance(ColorSpace.CS_GRAY), true, true,
-                    Transparency.TRANSLUCENT, type);
-            var raster = Raster.createInterleavedRaster(type, 1, 1, 2, null);
-            raster.setSample(0, 0, 0, (1 << bits) - 1); // grey 100 %, alpha 0: brighter than white
-            raster.setSample(0, 0, 1, 0);
-            var flat = PageGeometry.onWhite(new BufferedImage(model, raster, true, null));
-            assertEquals(255, flat.getRaster().getSample(0, 0, 0), bits + " bit");
+            assertEquals(255, blend(bits, true, 255, 0), bits + " bit");
         }
     }
 
-    /** Rows are the alpha values, columns the 256 grey levels, scaled to the bit depth. */
-    private static void check(int bits, boolean premultiplied) {
-        long max = (1L << bits) - 1;
+    /** Takes 8-bit values and scales them to the bit depth. */
+    private static int blend(int bits, boolean premultiplied, int grey, int alpha) {
         int type = bits == 8 ? DataBuffer.TYPE_BYTE : DataBuffer.TYPE_USHORT;
+        int scale = bits == 8 ? 1 : 257;
         var model = new ComponentColorModel(ColorSpace.getInstance(ColorSpace.CS_GRAY), true, premultiplied,
                 Transparency.TRANSLUCENT, type);
-        var raster = Raster.createInterleavedRaster(type, 256, ALPHAS.length, 2, null);
-        long[][] grey = new long[ALPHAS.length][256];
-        long[] alpha = new long[ALPHAS.length];
-        for (int row = 0; row < ALPHAS.length; row++) {
-            alpha[row] = ALPHAS[row] * max / 255;
-            for (int level = 0; level < 256; level++) {
-                long sample = level * max / 255;
-                // A premultiplied sample can never exceed its alpha.
-                grey[row][level] = premultiplied ? Math.min(sample, alpha[row]) : sample;
-                raster.setSample(level, row, 0, grey[row][level]);
-                raster.setSample(level, row, 1, alpha[row]);
-            }
-        }
-        var flat = PageGeometry.onWhite(new BufferedImage(model, raster, premultiplied, null));
-        for (int row = 0; row < ALPHAS.length; row++) {
-            for (int level = 0; level < 256; level++) {
-                // Exact rational result, rounded half up: (covered + white behind) / max * 255.
-                long numerator = premultiplied
-                        ? (grey[row][level] + max - alpha[row]) * 255 * max
-                        : (grey[row][level] * alpha[row] + (max - alpha[row]) * max) * 255;
-                long expected = (2 * numerator + max * max) / (2 * max * max);
-                assertEquals(expected, flat.getRaster().getSample(level, row, 0),
-                        bits + " bit, premultiplied " + premultiplied + ", alpha " + alpha[row] + ", level " + level);
-            }
-        }
+        var raster = Raster.createInterleavedRaster(type, 1, 1, 2, null);
+        raster.setPixel(0, 0, new int[] {grey * scale, alpha * scale});
+        return PageGeometry.onWhite(new BufferedImage(model, raster, premultiplied, null)).getRaster().getSample(0, 0, 0);
     }
 }

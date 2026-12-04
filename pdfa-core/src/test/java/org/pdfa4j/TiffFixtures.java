@@ -12,7 +12,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageTypeSpecifier;
 import javax.imageio.metadata.IIOMetadataNode;
+import javax.imageio.plugins.tiff.BaselineTIFFTagSet;
+import javax.imageio.plugins.tiff.TIFFDirectory;
+import javax.imageio.plugins.tiff.TIFFField;
+import javax.imageio.plugins.tiff.TIFFTag;
 
 /** Builds TIFF files for tests. */
 public final class TiffFixtures {
@@ -42,6 +47,37 @@ public final class TiffFixtures {
             writer.dispose();
         }
         return path;
+    }
+
+    /** Writes one page. A null dpi, orientation or colour profile writes no tag. */
+    public static Path tagged(Path path, BufferedImage image, Integer xDpi, Integer yDpi, Integer orientation,
+            byte[] profile) throws IOException {
+        var writer = ImageIO.getImageWritersByFormatName("tiff").next();
+        try (var out = ImageIO.createImageOutputStream(path.toFile())) {
+            writer.setOutput(out);
+            var param = writer.getDefaultWriteParam();
+            var tags = TIFFDirectory.createFromMetadata(
+                    writer.getDefaultImageMetadata(ImageTypeSpecifier.createFromRenderedImage(image), param));
+            if (xDpi != null) {
+                tags.addTIFFField(field(282, TIFFTag.TIFF_RATIONAL, 1, new long[][] {{xDpi, 1}}));
+                tags.addTIFFField(field(283, TIFFTag.TIFF_RATIONAL, 1, new long[][] {{yDpi, 1}}));
+                tags.addTIFFField(field(296, TIFFTag.TIFF_SHORT, 1, new char[] {2}));
+            }
+            if (orientation != null) {
+                tags.addTIFFField(field(274, TIFFTag.TIFF_SHORT, 1, new char[] {(char) orientation.intValue()}));
+            }
+            if (profile != null) {
+                tags.addTIFFField(field(34675, TIFFTag.TIFF_UNDEFINED, profile.length, profile));
+            }
+            writer.write(null, new IIOImage(image, null, tags.getAsMetadata()), param);
+        } finally {
+            writer.dispose();
+        }
+        return path;
+    }
+
+    private static TIFFField field(int tag, int type, int count, Object data) {
+        return new TIFFField(BaselineTIFFTagSet.getInstance().getTag(tag), type, count, data);
     }
 
     /** Makes the first page point back to itself, so the page list never ends. */

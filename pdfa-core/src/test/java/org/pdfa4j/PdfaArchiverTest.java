@@ -34,6 +34,7 @@ import javax.imageio.ImageIO;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.rendering.PDFRenderer;
 import org.apache.xmpbox.XMPMetadata;
@@ -341,7 +342,7 @@ class PdfaArchiverTest {
         }
     }
 
-    private static XMPMetadata xmp(org.apache.pdfbox.pdmodel.PDDocument doc) throws Exception {
+    private static XMPMetadata xmp(PDDocument doc) throws Exception {
         try (var in = doc.getDocumentCatalog().getMetadata().createInputStream()) {
             return new DomXmpParser().parse(in);
         }

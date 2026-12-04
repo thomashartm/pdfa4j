@@ -3,13 +3,19 @@
 package org.pdfa4j.verapdf;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import javax.imageio.ImageIO;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.text.PDFTextStripper;
@@ -23,6 +29,8 @@ import org.pdfa4j.ArchiveRequest;
 import org.pdfa4j.ArchiveResult;
 import org.pdfa4j.Conformance;
 import org.pdfa4j.ImageSource;
+import org.pdfa4j.LimitExceededException;
+import org.pdfa4j.Limits;
 import org.pdfa4j.OcrEngine;
 import org.pdfa4j.OcrWord;
 import org.pdfa4j.PdfaArchiver;
@@ -80,7 +88,7 @@ class TextLayerTest {
         var result = archive(Conformance.PDFA_3U, 2,
                 (page, dpi) -> List.of(new OcrWord("Rechnung", 300, 600, 600, 60)));
         try (var doc = Loader.loadPDF(bytes(result))) {
-            var fonts = new java.util.HashSet<Object>();
+            var fonts = new HashSet<Object>();
             for (var page : doc.getPages()) {
                 for (var name : page.getResources().getFontNames()) {
                     fonts.add(page.getResources().getFont(name).getCOSObject());
@@ -94,8 +102,8 @@ class TextLayerTest {
     void slowOcrStopsBeforeTheTextIsWritten() throws Exception {
         Path scan = dir.resolve("slow.png");
         ImageIO.write(new BufferedImage(100, 100, BufferedImage.TYPE_BYTE_GRAY), "png", scan.toFile());
-        var read = new java.util.concurrent.atomic.AtomicBoolean();
-        var words = new java.util.AbstractList<OcrWord>() {
+        var read = new AtomicBoolean();
+        var words = new AbstractList<OcrWord>() {
             @Override
             public OcrWord get(int index) {
                 read.set(true);
@@ -109,12 +117,12 @@ class TextLayerTest {
             }
         };
         var archiver = PdfaArchiver.builder().validator(new VeraPdfValidator())
-                .limits(new org.pdfa4j.Limits(10, 10_000_000L, java.time.Duration.ofMillis(200)))
+                .limits(new Limits(10, 10_000_000L, Duration.ofMillis(200)))
                 .ocrEngine((page, dpi) -> {
-                    java.util.concurrent.locks.LockSupport.parkNanos(400_000_000L);
+                    LockSupport.parkNanos(400_000_000L);
                     return words;
                 }).build();
-        org.junit.jupiter.api.Assertions.assertThrows(org.pdfa4j.LimitExceededException.class,
+        assertThrows(LimitExceededException.class,
                 () -> archiver.archive(ArchiveRequest.builder().addPages(ImageSource.of(scan)).build()));
         assertTrue(!read.get(), "the words were read after the time was up");
     }

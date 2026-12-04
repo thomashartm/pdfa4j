@@ -31,12 +31,12 @@ import org.junit.jupiter.api.io.TempDir;
 import org.pdfa4j.ImageSource;
 import org.pdfa4j.LimitExceededException;
 import org.pdfa4j.Limits;
+import org.pdfa4j.TiffFixtures;
 import org.pdfa4j.UnsupportedInputException;
 
 class ScanReaderCorrectionTest {
 
     private static final int BLOCK = 8;
-    private static final String TIFF_FORMAT = "javax_imageio_tiff_image_1.0";
 
     // Block coordinates of the marked blocks after the correction, for 10x5 blocks with marks at top-left (A)
     // and top-right (B): {orientation, width in blocks, height in blocks, Ax, Ay, Bx, By}.
@@ -68,43 +68,9 @@ class ScanReaderCorrectionTest {
         return pages;
     }
 
-    private static IIOMetadataNode field(int number, String type, String value) {
-        var field = new IIOMetadataNode("TIFFField");
-        field.setAttribute("number", String.valueOf(number));
-        var list = new IIOMetadataNode(type + "s");
-        var entry = new IIOMetadataNode(type);
-        entry.setAttribute("value", value);
-        list.appendChild(entry);
-        field.appendChild(list);
-        return field;
-    }
-
-    /** Writes a TIFF; a null dpi writes no resolution tags, a null orientation no orientation tag. */
-    private Path tiff(String name, BufferedImage image, String xDpi, String yDpi, Integer orientation)
+    private Path tiff(String name, BufferedImage image, Integer xDpi, Integer yDpi, Integer orientation)
             throws IOException {
-        var path = dir.resolve(name);
-        var writer = ImageIO.getImageWritersByFormatName("tiff").next();
-        try (var out = ImageIO.createImageOutputStream(path.toFile())) {
-            writer.setOutput(out);
-            var metadata = writer.getDefaultImageMetadata(
-                    ImageTypeSpecifier.createFromRenderedImage(image), writer.getDefaultWriteParam());
-            var ifd = new IIOMetadataNode("TIFFIFD");
-            if (xDpi != null) {
-                ifd.appendChild(field(282, "TIFFRational", xDpi + "/1"));
-                ifd.appendChild(field(283, "TIFFRational", yDpi + "/1"));
-                ifd.appendChild(field(296, "TIFFShort", "2"));
-            }
-            if (orientation != null) {
-                ifd.appendChild(field(274, "TIFFShort", String.valueOf(orientation)));
-            }
-            var root = new IIOMetadataNode(TIFF_FORMAT);
-            root.appendChild(ifd);
-            metadata.mergeTree(TIFF_FORMAT, root);
-            writer.write(null, new IIOImage(image, null, metadata), writer.getDefaultWriteParam());
-        } finally {
-            writer.dispose();
-        }
-        return path;
+        return TiffFixtures.tagged(dir.resolve(name), image, xDpi, yDpi, orientation, null);
     }
 
     private static BufferedImage marked(int type) {
@@ -182,7 +148,7 @@ class ScanReaderCorrectionTest {
 
     @Test
     void readsDpiFromFile() throws IOException {
-        var tiff = tiff("dpi.tif", new BufferedImage(40, 40, BufferedImage.TYPE_INT_RGB), "200", "200", null);
+        var tiff = tiff("dpi.tif", new BufferedImage(40, 40, BufferedImage.TYPE_INT_RGB), 200, 200, null);
         assertEquals(200, readAll(tiff).get(0).dpi());
         assertEquals(200, readAll(jpegWithJfifDensity("dpi.jpg", 1, 200, 200)).get(0).dpi());
         assertEquals(254, readAll(jpegWithJfifDensity("dpcm.jpg", 2, 100, 100)).get(0).dpi());
@@ -231,17 +197,17 @@ class ScanReaderCorrectionTest {
         assertEquals(300, readAll(jpegWithJfifDensity("zero.jpg", 1, 0, 0)).get(0).dpi());
         assertEquals(300, readAll(jpegWithJfifDensity("aspect.jpg", 0, 1, 1)).get(0).dpi());
         var plain = new BufferedImage(40, 40, BufferedImage.TYPE_INT_RGB);
-        for (var dpi : List.of("99", "1201", "72", "0")) {
+        for (var dpi : List.of(99, 1201, 72, 0)) {
             var page = readAll(tiff("dpi" + dpi + ".tif", plain, dpi, dpi, null)).get(0);
-            assertEquals(300, page.dpi(), dpi);
-            assertEquals(40, page.image().getWidth(), dpi);
+            assertEquals(300, page.dpi(), dpi + " dpi");
+            assertEquals(40, page.image().getWidth(), dpi + " dpi");
         }
         assertEquals(300, readAll(tiff("none.tif", plain, null, null, null)).get(0).dpi());
     }
 
     @Test
     void oneImplausibleAxisMakesBothDefault() throws IOException {
-        var page = readAll(tiff("mixed.tif", new BufferedImage(40, 20, BufferedImage.TYPE_INT_RGB), "1", "200", null))
+        var page = readAll(tiff("mixed.tif", new BufferedImage(40, 20, BufferedImage.TYPE_INT_RGB), 1, 200, null))
                 .get(0);
         assertEquals(300, page.dpi());
         assertEquals(40, page.image().getWidth());
@@ -264,7 +230,7 @@ class ScanReaderCorrectionTest {
     @Test
     void rotatesTiffByOrientationTag() throws IOException {
         for (var expected : ORIENTATIONS) {
-            var path = tiff("o" + expected[0] + ".tif", marked(BufferedImage.TYPE_INT_RGB), "300", "300", expected[0]);
+            var path = tiff("o" + expected[0] + ".tif", marked(BufferedImage.TYPE_INT_RGB), 300, 300, expected[0]);
             assertMarks(expected, readAll(path).get(0).image());
         }
     }
@@ -272,7 +238,7 @@ class ScanReaderCorrectionTest {
     @Test
     void invalidTiffOrientationKeepsTheDpiAndDoesNotRotate() throws IOException {
         for (int invalid : new int[] {0, 9}) {
-            var path = tiff("invalid" + invalid + ".tif", marked(BufferedImage.TYPE_INT_RGB), "200", "200", invalid);
+            var path = tiff("invalid" + invalid + ".tif", marked(BufferedImage.TYPE_INT_RGB), 200, 200, invalid);
             var page = readAll(path).get(0);
             assertEquals(200, page.dpi(), "orientation " + invalid);
             assertMarks(ORIENTATIONS[0], page.image());
@@ -290,13 +256,13 @@ class ScanReaderCorrectionTest {
     @Test
     void keepsBilevelImagesBilevelWhenRotatedAndScaled() throws IOException {
         for (var expected : ORIENTATIONS) {
-            var path = tiff("bw" + expected[0] + ".tif", marked(BufferedImage.TYPE_BYTE_BINARY), "200", "200",
+            var path = tiff("bw" + expected[0] + ".tif", marked(BufferedImage.TYPE_BYTE_BINARY), 200, 200,
                     expected[0]);
             var image = readAll(path).get(0).image();
             assertEquals(BufferedImage.TYPE_BYTE_BINARY, image.getType());
             assertMarks(expected, image);
         }
-        var fax = tiff("fax.tif", marked(BufferedImage.TYPE_BYTE_BINARY), "200", "100", 6);
+        var fax = tiff("fax.tif", marked(BufferedImage.TYPE_BYTE_BINARY), 200, 100, 6);
         var page = readAll(fax).get(0);
         assertEquals(BufferedImage.TYPE_BYTE_BINARY, page.image().getType());
         assertEquals(200, page.dpi());
@@ -366,11 +332,11 @@ class ScanReaderCorrectionTest {
     @Test
     void makesPixelsSquareAtTheHigherResolution() throws IOException {
         var plain = new BufferedImage(100, 50, BufferedImage.TYPE_INT_RGB);
-        var page = readAll(tiff("fax.tif", plain, "200", "100", null)).get(0);
+        var page = readAll(tiff("fax.tif", plain, 200, 100, null)).get(0);
         assertEquals(100, page.image().getWidth());
         assertEquals(100, page.image().getHeight());
         assertEquals(200, page.dpi());
-        var wide = readAll(tiff("wide.tif", plain, "100", "200", null)).get(0);
+        var wide = readAll(tiff("wide.tif", plain, 100, 200, null)).get(0);
         assertEquals(200, wide.image().getWidth());
         assertEquals(50, wide.image().getHeight());
         assertEquals(200, wide.dpi());
@@ -379,7 +345,7 @@ class ScanReaderCorrectionTest {
     @Test
     void acceptsFaxResolutionBelowTheLimitOnTheLowerAxis() throws IOException {
         var plain = new BufferedImage(100, 49, BufferedImage.TYPE_INT_RGB);
-        var page = readAll(tiff("fax204.tif", plain, "204", "98", null)).get(0);
+        var page = readAll(tiff("fax204.tif", plain, 204, 98, null)).get(0);
         assertEquals(204, page.dpi());
         assertEquals(100, page.image().getWidth());
         assertEquals(102, page.image().getHeight());
@@ -388,11 +354,11 @@ class ScanReaderCorrectionTest {
     @Test
     void axesMoreThanFourTimesApartAreNotTrusted() throws IOException {
         var plain = new BufferedImage(100, 50, BufferedImage.TYPE_INT_RGB);
-        var page = readAll(tiff("far.tif", plain, "1000", "200", null)).get(0);
+        var page = readAll(tiff("far.tif", plain, 1000, 200, null)).get(0);
         assertEquals(300, page.dpi());
         assertEquals(100, page.image().getWidth());
         assertEquals(50, page.image().getHeight());
-        assertEquals(200, readAll(tiff("four.tif", plain, "200", "50", null)).get(0).dpi());
+        assertEquals(200, readAll(tiff("four.tif", plain, 200, 50, null)).get(0).dpi());
     }
 
     // Rewrites the ImageWidth entry of a one-pixel-high TIFF to a LONG with the given value.
@@ -416,7 +382,7 @@ class ScanReaderCorrectionTest {
         // At 100x400 dpi the width grows 4 times: 1.1 billion gives 4.4 billion, 2^30 gives 2^32 (0 as an int).
         for (long width : new long[] {1_100_000_000L, 1L << 30}) {
             var bilevel = new BufferedImage(8, 1, BufferedImage.TYPE_BYTE_BINARY);
-            var path = withHeaderWidth(tiff("wrap" + width + ".tif", bilevel, "100", "400", null), width);
+            var path = withHeaderWidth(tiff("wrap" + width + ".tif", bilevel, 100, 400, null), width);
             var pages = new ArrayList<Page>();
             assertThrows(LimitExceededException.class,
                     () -> limited.read(ImageSource.of(path), (image, dpi) -> pages.add(new Page(image, dpi))),
@@ -474,14 +440,14 @@ class ScanReaderCorrectionTest {
     @Test
     void scalesBeforeRotating() throws IOException {
         var plain = new BufferedImage(100, 50, BufferedImage.TYPE_INT_RGB);
-        var page = readAll(tiff("fax6.tif", plain, "100", "200", 6)).get(0);
+        var page = readAll(tiff("fax6.tif", plain, 100, 200, 6)).get(0);
         assertEquals(50, page.image().getWidth());
         assertEquals(200, page.image().getHeight());
     }
 
     @Test
     void limitHoldsForTheScaledSize() throws IOException {
-        var path = tiff("fax.tif", new BufferedImage(100, 50, BufferedImage.TYPE_INT_RGB), "200", "100", null);
+        var path = tiff("fax.tif", new BufferedImage(100, 50, BufferedImage.TYPE_INT_RGB), 200, 100, null);
         var limited = new ScanReader(new Limits(500, 6_000, Limits.defaults().timeout()));
         var pages = new ArrayList<Page>();
         assertThrows(LimitExceededException.class,

@@ -10,11 +10,13 @@ import java.util.ArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import javax.imageio.ImageIO;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.pdfa4j.ArchiveRequest;
+import org.pdfa4j.ArchiveResult;
 import org.pdfa4j.Conformance;
 import org.pdfa4j.DocumentMetadata;
 import org.pdfa4j.ImageSource;
@@ -47,7 +49,7 @@ class ArchiveScanTest {
         }
     }
 
-    @org.junit.jupiter.api.Test
+    @Test
     void oneArchiverServesManyThreads() throws Exception {
         Path scan = dir.resolve("shared.png");
         ImageIO.write(new BufferedImage(30, 30, BufferedImage.TYPE_INT_RGB), "png", scan.toFile());
@@ -67,7 +69,7 @@ class ArchiveScanTest {
         }
     }
 
-    @org.junit.jupiter.api.Test
+    @Test
     void requestWithoutMetadataStaysCompliant() throws Exception {
         Path scan = dir.resolve("plain.png");
         ImageIO.write(new BufferedImage(30, 30, BufferedImage.TYPE_INT_RGB), "png", scan.toFile());
@@ -76,7 +78,7 @@ class ArchiveScanTest {
         assertTrue(result.validation().compliant(), result.validation().failedRules().toString());
     }
 
-    private org.pdfa4j.ArchiveResult archive(int imageType, Conformance level, String title) throws Exception {
+    private ArchiveResult archive(int imageType, Conformance level, String title) throws Exception {
         Path scan = dir.resolve("scan.png");
         ImageIO.write(new BufferedImage(300, 600, imageType), "png", scan.toFile());
         return PdfaArchiver.builder().conformance(level).validator(new VeraPdfValidator()).build()
