@@ -160,7 +160,30 @@ class ColourProfileTest {
         assertColour(STORED, png(image, STEPS));
         assertRefused(Files.write(dir.resolve("a.jpg"), TiffFixtures.withProfile(jpeg(image), STEPS)));
         assertRefused(TiffFixtures.tagged(dir.resolve("a.tif"), image, 300, 300, 1, STEPS));
+    }
 
+    /** The JDK copies every tag, so 80 tags that share 60 KB take 4.8 MB, and a 4 MB profile would take 320 MB. */
+    @Test
+    @Timeout(value = 20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void neverAppliesAProfileWithOverlappingTags() throws IOException {
+        var profile = TiffFixtures.withTag(PROFILE, "data", ByteBuffer.allocate(60_000));
+        int first = 132 + 12 * ByteBuffer.wrap(profile).getInt(128);
+        for (int i = 10; i < 90; i++) {
+            profile = TiffFixtures.withTag(profile, "my" + i, ByteBuffer.allocate(4));
+        }
+        var table = ByteBuffer.wrap(profile);
+        for (int entry = first; entry < first + 80 * 12; entry += 12) {
+            table.putLong(entry + 4, table.getLong(first - 8)); // offset and length of "data"
+        }
+        var image = filled(BufferedImage.TYPE_INT_RGB);
+        assertColour(STORED, png(image, profile));
+        assertRefused(Files.write(dir.resolve("a.jpg"), TiffFixtures.withProfile(jpeg(image), profile)));
+        assertRefused(TiffFixtures.tagged(dir.resolve("a.tif"), image, 300, 300, 1, profile));
+    }
+
+    @Test
+    @Timeout(value = 20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void refusesAHarmfulProfileOnTheSecondPage() throws IOException {
         var later = TiffFixtures.write(dir.resolve("later.tif"), ByteOrder.LITTLE_ENDIAN, 50);
         var writer = ImageIO.getImageWritersByFormatName("tiff").next();
         try (var out = new FileImageOutputStream(later.toFile())) {
@@ -172,7 +195,7 @@ class ColourProfileTest {
         } finally {
             writer.dispose();
         }
-        assertRefused(later);
+        assertTrue(assertRefused(later).contains("page 2"));
     }
 
     /** A 3-input table with 255 steps per side takes 100 MB, with 15 outputs 500 MB; the file holds none of it. */
@@ -215,9 +238,10 @@ class ColourProfileTest {
         assertColour(STORED, png(filled(BufferedImage.TYPE_INT_RGB), lab));
     }
 
-    private static void assertRefused(Path path) {
+    private static String assertRefused(Path path) {
         var e = assertThrows(UnsupportedInputException.class, () -> archive(path), path.toString());
         assertTrue(e.getMessage().contains("colour profile"), e.getMessage());
+        return e.getMessage();
     }
 
     private static byte[] jpeg(BufferedImage image) throws IOException {

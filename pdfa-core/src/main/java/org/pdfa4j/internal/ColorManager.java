@@ -70,10 +70,12 @@ public final class ColorManager {
 
     /**
      * Tells if a profile can block the thread or fill the memory, both outside the control of Java: processing steps
-     * (tags D2B and B2D) can repeat without end, and a lookup table can claim to be larger than its file.
+     * (tags D2B and B2D) can repeat without end, a lookup table can claim to be larger than its file, and the JDK copies
+     * every tag, also when many of them share the same bytes.
      */
     static boolean isHarmful(byte[] profile) {
         var data = ByteBuffer.wrap(profile);
+        long tagBytes = 0;
         for (int entry = 132; entry + 12 <= profile.length && (entry - 132) / 12 < data.getInt(128); entry += 12) {
             int tag = data.getInt(entry) >>> 8;
             if (tag == 0x443242 || tag == 0x423244 // D2B, B2D
@@ -81,8 +83,9 @@ public final class ColorManager {
                             && tableSize(data, data.getInt(entry + 4)) > profile.length) {
                 return true;
             }
+            tagBytes += data.getInt(entry + 8) & 0xFFFFFFFFL;
         }
-        return profile.length > MAX_PROFILE_BYTES;
+        return Math.max(tagBytes, profile.length) > MAX_PROFILE_BYTES;
     }
 
     private static double tableSize(ByteBuffer data, int start) {
