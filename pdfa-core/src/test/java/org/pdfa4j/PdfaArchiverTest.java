@@ -205,6 +205,23 @@ class PdfaArchiverTest {
     }
 
     @Test
+    void theOcrEngineCannotChangeThePicture() throws Exception {
+        var white = two(BufferedImage.TYPE_INT_RGB, Color.WHITE, Color.WHITE);
+        var result = PdfaArchiver.builder().validator(PdfaValidator.none()).ocrEngine((page, dpi) -> {
+            var g = page.createGraphics();
+            g.setColor(Color.BLACK);
+            g.fillRect(0, 0, 40, 40);
+            g.dispose();
+            return List.of();
+        }).build().archive(ArchiveRequest.builder().addPages(ImageSource.of(png("white.png", white))).build());
+        var out = new ByteArrayOutputStream();
+        result.writeTo(out);
+        try (var doc = Loader.loadPDF(out.toByteArray())) {
+            assertEquals(0xFFFFFF, new PDFRenderer(doc).renderImageWithDPI(0, 300).getRGB(20, 20) & 0xFFFFFF);
+        }
+    }
+
+    @Test
     void leavesNoTempFileBehind() throws Exception {
         var path = png("a.png", new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB));
         var before = tempFiles();

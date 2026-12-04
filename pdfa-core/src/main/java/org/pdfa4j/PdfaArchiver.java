@@ -2,7 +2,6 @@
 // Copyright 2026 thomashartm, olliejp
 package org.pdfa4j;
 
-import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.security.SecureRandom;
@@ -17,6 +16,7 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.pdfa4j.internal.ColorManager;
 import org.pdfa4j.internal.ImageEncoder;
 import org.pdfa4j.internal.MetadataWriter;
@@ -64,11 +64,13 @@ public final class PdfaArchiver {
                         throw new LimitExceededException("More than " + limits.maxPages() + " pages");
                     }
                     checkTime(start, allowed);
+                    // Before OCR: an engine may change the image it gets.
+                    var picture = ImageEncoder.encode(document, image);
                     var words = ocrEngine == null ? List.<OcrWord>of()
                             : Objects.requireNonNull(ocrEngine.recognize(image, dpi), "OcrEngine returned null");
                     // OCR can be slow: check again before the text is written.
                     checkTime(start, allowed);
-                    addPage(document, textLayer, pages[0], image, dpi, words);
+                    addPage(document, textLayer, pages[0], picture, dpi, words);
                 });
             }
             checkTime(start, allowed);
@@ -114,15 +116,14 @@ public final class PdfaArchiver {
     }
 
     private static void addPage(PDDocument document, TextLayer textLayer, int pageNumber,
-            BufferedImage image, int dpi, List<OcrWord> words) throws IOException {
-        float width = image.getWidth() * POINTS_PER_INCH / dpi;
-        float height = image.getHeight() * POINTS_PER_INCH / dpi;
+            PDImageXObject picture, int dpi, List<OcrWord> words) throws IOException {
+        float width = picture.getWidth() * POINTS_PER_INCH / dpi;
+        float height = picture.getHeight() * POINTS_PER_INCH / dpi;
         var page = new PDPage(new PDRectangle(width, height));
         document.addPage(page);
-        var xObject = ImageEncoder.encode(document, image);
         try (var content = new PDPageContentStream(document, page)) {
-            content.drawImage(xObject, 0, 0, width, height);
-            textLayer.write(content, pageNumber, words, image.getWidth(), image.getHeight(), dpi);
+            content.drawImage(picture, 0, 0, width, height);
+            textLayer.write(content, pageNumber, words, picture.getWidth(), picture.getHeight(), dpi);
         }
     }
 
