@@ -26,9 +26,9 @@ import javax.imageio.ImageWriteParam;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pdfa4j.ImageSource;
-import org.pdfa4j.TiffFixtures;
 import org.pdfa4j.LimitExceededException;
 import org.pdfa4j.Limits;
+import org.pdfa4j.TiffFixtures;
 import org.pdfa4j.UnsupportedInputException;
 
 class ScanReaderTest {
@@ -254,6 +254,69 @@ class ScanReaderTest {
     void readsLittleEndianTiff() throws IOException {
         var pages = readAll(tiff("le.tif", ByteOrder.LITTLE_ENDIAN, 20, 30, 40));
         assertEquals(List.of(20, 30, 40), pages.stream().map(BufferedImage::getWidth).toList());
+    }
+
+    @Test
+    void refusesJpegWithTooManyScans() throws IOException {
+        var bytes = repeatLastScan(jpeg(true), 150);
+        var path = Files.write(dir.resolve("many-scans.jpg"), bytes);
+        var decoded = new ArrayList<Integer>();
+        var e = assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
+                () -> reader.read(ImageSource.of(path), (image, dpi) -> decoded.add(1))));
+        assertTrue(e.getMessage().contains("many-scans.jpg"), e.getMessage());
+        assertEquals(0, decoded.size());
+        assertEquals(1, readAll(Files.write(dir.resolve("few-scans.jpg"), repeatLastScan(jpeg(true), 50))).size());
+    }
+
+    @Test
+    void doesNotCountScanMarkersInsideAnAppSegment() throws IOException {
+        var bytes = jpeg(true);
+        var segment = new byte[65_533];
+        for (int i = 2; i + 1 < segment.length; i += 2) {
+            segment[i] = (byte) 0xFF;
+            segment[i + 1] = (byte) 0xDA;
+        }
+        segment[0] = (byte) (segment.length >> 8);
+        segment[1] = (byte) segment.length;
+        var out = new ByteArrayOutputStream();
+        out.write(bytes, 0, 2);
+        out.write(0xFF);
+        out.write(0xE1);
+        out.write(segment);
+        out.write(bytes, 2, bytes.length - 2);
+        assertEquals(1, readAll(Files.write(dir.resolve("thumb.jpg"), out.toByteArray())).size());
+    }
+
+    /** Appends copies of the last scan (header and data) in front of the end marker. */
+    private static byte[] repeatLastScan(byte[] jpeg, int copies) {
+        int i = 2;
+        int lastScan = -1;
+        while (i < jpeg.length - 1) {
+            if ((jpeg[i] & 255) != 0xFF) {
+                i++;
+                continue;
+            }
+            int marker = jpeg[i + 1] & 255;
+            if (marker == 0 || marker == 0xFF || (marker >= 0xD0 && marker <= 0xD7)) {
+                i += marker == 0xFF ? 1 : 2;
+                continue;
+            }
+            if (marker == 0xD9) {
+                break;
+            }
+            if (marker == 0xDA) {
+                lastScan = i;
+            }
+            i += 2 + (((jpeg[i + 2] & 255) << 8) | (jpeg[i + 3] & 255));
+        }
+        int end = jpeg.length - 2;
+        var out = new ByteArrayOutputStream();
+        out.write(jpeg, 0, end);
+        for (int c = 0; c < copies; c++) {
+            out.write(jpeg, lastScan, end - lastScan);
+        }
+        out.write(jpeg, end, 2);
+        return out.toByteArray();
     }
 
     private byte[] jpeg(boolean progressive) throws IOException {

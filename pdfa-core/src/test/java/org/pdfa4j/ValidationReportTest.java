@@ -21,6 +21,13 @@ class ValidationReportTest {
     }
 
     @Test
+    void noneValidatorReportsNotChecked() {
+        var report = PdfaValidator.none().validate(new byte[0], Conformance.PDFA_3U);
+        assertEquals(Status.NOT_CHECKED, report.status());
+        assertEquals(Conformance.PDFA_3U, report.conformance());
+    }
+
+    @Test
     void rejectsNulls() {
         assertThrows(NullPointerException.class, () -> new ValidationReport(null, Conformance.PDFA_3U, List.of()));
         assertThrows(NullPointerException.class, () -> new ValidationReport(Status.COMPLIANT, null, List.of()));

@@ -5,6 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.image.BufferedImage;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -49,9 +52,9 @@ class ArchiveScanTest {
         ImageIO.write(new BufferedImage(30, 30, BufferedImage.TYPE_INT_RGB), "png", scan.toFile());
         var archiver = PdfaArchiver.builder().validator(new VeraPdfValidator()).build();
         var request = ArchiveRequest.builder().addPages(ImageSource.of(scan)).build();
-        var pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+        var pool = Executors.newFixedThreadPool(8);
         try {
-            var results = new java.util.ArrayList<java.util.concurrent.Future<Boolean>>();
+            var results = new ArrayList<Future<Boolean>>();
             for (int i = 0; i < 8; i++) {
                 results.add(pool.submit(() -> archiver.archive(request).validation().compliant()));
             }
