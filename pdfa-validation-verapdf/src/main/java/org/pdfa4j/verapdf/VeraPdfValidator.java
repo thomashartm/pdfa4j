@@ -20,7 +20,10 @@ public final class VeraPdfValidator implements PdfaValidator {
 
     @Override
     public ValidationReport validate(byte[] pdf, Conformance conformance) {
-        var flavour = conformance == Conformance.PDFA_3U ? PDFAFlavour.PDFA_3_U : PDFAFlavour.PDFA_3_B;
+        var flavour = switch (conformance) {
+            case PDFA_3U -> PDFAFlavour.PDFA_3_U;
+            case PDFA_3B -> PDFAFlavour.PDFA_3_B;
+        };
         try (var parser = Foundries.defaultInstance().createParser(new ByteArrayInputStream(pdf), flavour);
                 var validator = Foundries.defaultInstance().createValidator(flavour, false)) {
             var result = validator.validate(parser);
