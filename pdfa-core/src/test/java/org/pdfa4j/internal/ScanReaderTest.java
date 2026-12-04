@@ -26,6 +26,7 @@ import javax.imageio.ImageWriteParam;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pdfa4j.ImageSource;
+import org.pdfa4j.JpegFixtures;
 import org.pdfa4j.LimitExceededException;
 import org.pdfa4j.Limits;
 import org.pdfa4j.TiffFixtures;
@@ -201,7 +202,7 @@ class ScanReaderTest {
     @Test
     void rejectsJpegMissingOnlyItsEndMarker() throws IOException {
         for (var progressive : List.of(false, true)) {
-            var bytes = jpeg(progressive);
+            var bytes = JpegFixtures.jpeg(progressive);
             var path = Files.write(dir.resolve("noeoi-" + progressive + ".jpg"), Arrays.copyOf(bytes, bytes.length - 2));
             assertThrows(UnsupportedInputException.class, () -> readAll(path), "progressive " + progressive);
         }
@@ -209,7 +210,7 @@ class ScanReaderTest {
 
     @Test
     void rejectsProgressiveJpegCutBeforeALaterScan() throws IOException {
-        var bytes = jpeg(true);
+        var bytes = JpegFixtures.jpeg(true);
         var cuts = new ArrayList<Integer>();
         for (int i = 1; i < bytes.length; i++) {
             if ((bytes[i - 1] & 0xFF) == 0xFF && (bytes[i] & 0xFF) == 0xDA) {
@@ -224,8 +225,87 @@ class ScanReaderTest {
     }
 
     @Test
+    void refusesJpegWhoseScansStartAfterAnEmptyImage() throws IOException {
+        var many = JpegFixtures.repeatLastScan(JpegFixtures.jpeg(true), 150);
+        var tablesOnly = new ByteArrayOutputStream();
+        tablesOnly.write(new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xFE, 0, 4, 'h', 'i', (byte) 0xFF,
+            (byte) 0xD9});
+        tablesOnly.write(many);
+        var path = Files.write(dir.resolve("empty-first.jpg"), tablesOnly.toByteArray());
+        assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
+                () -> reader.read(ImageSource.of(path), (image, dpi) -> { })));
+    }
+
+    @Test
+    void ignoresWhatFollowsTheFirstImage() throws IOException {
+        var first = JpegFixtures.jpeg(true);
+        var behind = JpegFixtures.repeatLastScan(JpegFixtures.jpeg(true), 150);
+        var both = new ByteArrayOutputStream();
+        both.write(first);
+        both.write(behind);
+        var pages = readAll(Files.write(dir.resolve("two-images.jpg"), both.toByteArray()));
+        assertEquals(1, pages.size());
+    }
+
+    @Test
+    void readsTiffsWithJpegCompression() throws IOException {
+        var image = new BufferedImage(400, 300, BufferedImage.TYPE_INT_RGB);
+        for (var tiling : new int[] {0, 128}) {
+            var writer = ImageIO.getImageWritersByFormatName("tiff").next();
+            var param = writer.getDefaultWriteParam();
+            param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+            param.setCompressionType("JPEG");
+            if (tiling > 0) {
+                param.setTilingMode(ImageWriteParam.MODE_EXPLICIT);
+                param.setTiling(tiling, tiling, 0, 0);
+            }
+            var path = dir.resolve("jpeg-" + tiling + ".tif");
+            try (var out = ImageIO.createImageOutputStream(path.toFile())) {
+                writer.setOutput(out);
+                writer.write(null, new IIOImage(image, null, null), param);
+            } finally {
+                writer.dispose();
+            }
+            assertEquals(1, readAll(path).size(), "tile size " + tiling);
+        }
+        var normal = JpegFixtures.jpeg(true);
+        assertEquals(1, readAll(TiffFixtures.jpegTiff(dir.resolve("p7.tif"), 7, false, normal)).size());
+        assertEquals(1, readAll(TiffFixtures.jpegTiff(dir.resolve("p6.tif"), 6, false, normal)).size());
+        assertEquals(1, readAll(TiffFixtures.jpegTiff(dir.resolve("tiles.tif"), 7, true, normal, normal)).size());
+    }
+
+    @Test
+    void refusesJpegWithTooManyScansInsideATiff() throws IOException {
+        var normal = JpegFixtures.jpeg(true);
+        var many = JpegFixtures.repeatLastScan(normal, 300);
+        var files = List.of(TiffFixtures.jpegTiff(dir.resolve("s7.tif"), 7, false, many),
+                TiffFixtures.jpegTiff(dir.resolve("s6.tif"), 6, false, many),
+                TiffFixtures.jpegTiff(dir.resolve("t7.tif"), 7, true, normal, many));
+        for (var path : files) {
+            assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
+                    () -> reader.read(ImageSource.of(path), (image, dpi) -> { }), path.toString()));
+        }
+    }
+
+    @Test
+    void doesNotDecodeTheSizeAJpegInsideATiffClaims() throws IOException {
+        // A strip that says it is 30000 x 30000 pixels must not cost more than the strip itself.
+        var jpeg = JpegFixtures.jpeg(false);
+        for (int i = 0; i < jpeg.length - 9; i++) {
+            if ((jpeg[i] & 255) == 0xFF && (jpeg[i + 1] & 255) == 0xC0) {
+                jpeg[i + 5] = (byte) (30_000 >> 8);
+                jpeg[i + 6] = (byte) 30_000;
+                jpeg[i + 7] = (byte) (30_000 >> 8);
+                jpeg[i + 8] = (byte) 30_000;
+            }
+        }
+        var path = TiffFixtures.jpegTiff(dir.resolve("claims.tif"), 7, false, jpeg);
+        assertEquals(1, assertTimeoutPreemptively(Duration.ofSeconds(30), () -> readAll(path)).size());
+    }
+
+    @Test
     void readsIntactProgressiveJpeg() throws IOException {
-        var path = Files.write(dir.resolve("progressive.jpg"), jpeg(true));
+        var path = Files.write(dir.resolve("progressive.jpg"), JpegFixtures.jpeg(true));
         assertEquals(1, readAll(path).size());
     }
 
@@ -258,19 +338,19 @@ class ScanReaderTest {
 
     @Test
     void refusesJpegWithTooManyScans() throws IOException {
-        var bytes = repeatLastScan(jpeg(true), 150);
+        var bytes = JpegFixtures.repeatLastScan(JpegFixtures.jpeg(true), 150);
         var path = Files.write(dir.resolve("many-scans.jpg"), bytes);
         var decoded = new ArrayList<Integer>();
         var e = assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
                 () -> reader.read(ImageSource.of(path), (image, dpi) -> decoded.add(1))));
         assertTrue(e.getMessage().contains("many-scans.jpg"), e.getMessage());
         assertEquals(0, decoded.size());
-        assertEquals(1, readAll(Files.write(dir.resolve("few-scans.jpg"), repeatLastScan(jpeg(true), 50))).size());
+        assertEquals(1, readAll(Files.write(dir.resolve("few-scans.jpg"), JpegFixtures.repeatLastScan(JpegFixtures.jpeg(true), 50))).size());
     }
 
     @Test
     void doesNotCountScanMarkersInsideAnAppSegment() throws IOException {
-        var bytes = jpeg(true);
+        var bytes = JpegFixtures.jpeg(true);
         var segment = new byte[65_533];
         for (int i = 2; i + 1 < segment.length; i += 2) {
             segment[i] = (byte) 0xFF;
@@ -285,61 +365,6 @@ class ScanReaderTest {
         out.write(segment);
         out.write(bytes, 2, bytes.length - 2);
         assertEquals(1, readAll(Files.write(dir.resolve("thumb.jpg"), out.toByteArray())).size());
-    }
-
-    /** Appends copies of the last scan (header and data) in front of the end marker. */
-    private static byte[] repeatLastScan(byte[] jpeg, int copies) {
-        int i = 2;
-        int lastScan = -1;
-        while (i < jpeg.length - 1) {
-            if ((jpeg[i] & 255) != 0xFF) {
-                i++;
-                continue;
-            }
-            int marker = jpeg[i + 1] & 255;
-            if (marker == 0 || marker == 0xFF || (marker >= 0xD0 && marker <= 0xD7)) {
-                i += marker == 0xFF ? 1 : 2;
-                continue;
-            }
-            if (marker == 0xD9) {
-                break;
-            }
-            if (marker == 0xDA) {
-                lastScan = i;
-            }
-            i += 2 + (((jpeg[i + 2] & 255) << 8) | (jpeg[i + 3] & 255));
-        }
-        int end = jpeg.length - 2;
-        var out = new ByteArrayOutputStream();
-        out.write(jpeg, 0, end);
-        for (int c = 0; c < copies; c++) {
-            out.write(jpeg, lastScan, end - lastScan);
-        }
-        out.write(jpeg, end, 2);
-        return out.toByteArray();
-    }
-
-    private byte[] jpeg(boolean progressive) throws IOException {
-        var image = new BufferedImage(200, 200, BufferedImage.TYPE_INT_RGB);
-        var random = new Random(1);
-        for (int x = 0; x < 200; x++) {
-            for (int y = 0; y < 200; y++) {
-                image.setRGB(x, y, random.nextInt());
-            }
-        }
-        var writer = ImageIO.getImageWritersByFormatName("jpeg").next();
-        var param = writer.getDefaultWriteParam();
-        if (progressive) {
-            param.setProgressiveMode(ImageWriteParam.MODE_DEFAULT);
-        }
-        var bytes = new ByteArrayOutputStream();
-        try (var out = ImageIO.createImageOutputStream(bytes)) {
-            writer.setOutput(out);
-            writer.write(null, new IIOImage(image, null, null), param);
-        } finally {
-            writer.dispose();
-        }
-        return bytes.toByteArray();
     }
 
     @Test

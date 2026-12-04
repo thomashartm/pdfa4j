@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.nio.ByteOrder;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -120,6 +121,17 @@ class PdfaArchiverTest {
         TiffFixtures.loop(path);
         assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
                 () -> archiveWith(limits(Integer.MAX_VALUE, Duration.ofMillis(200)), path)));
+    }
+
+    @Test
+    void refusesJpegWithTooManyScansEvenInsideATiff() throws Exception {
+        var many = JpegFixtures.repeatLastScan(JpegFixtures.jpeg(true), 300);
+        var jpeg = Files.write(dir.resolve("many.jpg"), many);
+        var tiff = TiffFixtures.jpegTiff(dir.resolve("many.tif"), 7, false, many);
+        for (var path : List.of(jpeg, tiff)) {
+            assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
+                    () -> archive(path), path.toString()));
+        }
     }
 
     private static Limits limits(int maxPages, Duration timeout) {

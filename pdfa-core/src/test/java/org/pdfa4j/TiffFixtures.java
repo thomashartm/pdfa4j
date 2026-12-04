@@ -7,6 +7,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.metadata.IIOMetadataNode;
@@ -57,5 +59,70 @@ public final class TiffFixtures {
     public static int firstNextPointer(ByteBuffer tiff) {
         int ifd = tiff.getInt(4);
         return ifd + 2 + 12 * tiff.getShort(ifd);
+    }
+
+    /**
+     * Writes a little-endian TIFF around ready-made JPEG files, 200 pixels per tile or strip. Compression 7 takes
+     * one tile per JPEG (or a single strip); compression 6 (old style) takes one JPEG, found through tag 513.
+     */
+    public static Path jpegTiff(Path path, int compression, boolean tiled, byte[]... jpegs) throws IOException {
+        var out = ByteBuffer.allocate(64 + 2 * Arrays.stream(jpegs).mapToInt(j -> j.length + 1).sum() + 16 * jpegs.length)
+                .order(ByteOrder.LITTLE_ENDIAN);
+        out.put((byte) 'I').put((byte) 'I').putShort((short) 42).putInt(0);
+        int[] offsets = new int[jpegs.length];
+        for (int i = 0; i < jpegs.length; i++) {
+            offsets[i] = out.position();
+            out.put(jpegs[i]);
+            if (out.position() % 2 == 1) {
+                out.put((byte) 0);
+            }
+        }
+        int bitsOffset = out.position();
+        out.putShort((short) 8).putShort((short) 8).putShort((short) 8);
+        int arraysOffset = out.position();
+        for (int offset : offsets) {
+            out.putInt(offset);
+        }
+        for (var jpeg : jpegs) {
+            out.putInt(jpeg.length);
+        }
+        // tag, type (3 = SHORT, 4 = LONG), count, value; a value that does not fit in the entry is an offset
+        var entries = new ArrayList<int[]>();
+        entries.add(new int[] {256, 3, 1, 200 * jpegs.length});
+        entries.add(new int[] {257, 3, 1, 200});
+        entries.add(new int[] {258, 3, 3, bitsOffset});
+        entries.add(new int[] {259, 3, 1, compression});
+        entries.add(new int[] {262, 3, 1, 6});
+        entries.add(new int[] {277, 3, 1, 3});
+        int n = jpegs.length;
+        if (tiled) {
+            entries.add(new int[] {322, 3, 1, 200});
+            entries.add(new int[] {323, 3, 1, 200});
+            entries.add(new int[] {324, 4, n, n == 1 ? offsets[0] : arraysOffset});
+            entries.add(new int[] {325, 4, n, n == 1 ? jpegs[0].length : arraysOffset + 4 * n});
+        } else {
+            entries.add(new int[] {273, 4, 1, offsets[0]});
+            entries.add(new int[] {278, 3, 1, 200});
+            entries.add(new int[] {279, 4, 1, jpegs[0].length});
+        }
+        if (compression == 6) {
+            entries.add(new int[] {513, 4, 1, offsets[0]});
+            entries.add(new int[] {514, 4, 1, jpegs[0].length});
+        }
+        entries.sort((a, b) -> Integer.compare(a[0], b[0]));
+        int ifd = out.position();
+        out.putShort((short) entries.size());
+        for (var e : entries) {
+            out.putShort((short) e[0]).putShort((short) e[1]).putInt(e[2]);
+            if (e[1] == 3 && e[2] == 1) {
+                out.putShort((short) e[3]).putShort((short) 0);
+            } else {
+                out.putInt(e[3]);
+            }
+        }
+        out.putInt(0);
+        out.putInt(4, ifd);
+        Files.write(path, Arrays.copyOf(out.array(), out.position()));
+        return path;
     }
 }
