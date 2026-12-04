@@ -8,7 +8,7 @@ import java.nio.file.Path;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.pdfa4j.ArchiveRequest;
 import org.pdfa4j.Conformance;
@@ -29,16 +29,38 @@ class ArchiveScanTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"PDFA_3U", "PDFA_3B"})
+    @EnumSource(Conformance.class)
     void bothLevelsPass(Conformance level) throws Exception {
         assertTrue(archive(BufferedImage.TYPE_INT_RGB, level, null).validation().compliant());
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"Rechnung & Müller <1>", "Rechnung 😀", "Zeile 1\nZeile 2"})
-    void awkwardTitlesStayCompliant(String title) throws Exception {
-        var result = archive(BufferedImage.TYPE_INT_RGB, Conformance.PDFA_3U, title);
-        assertTrue(result.validation().compliant(), result.validation().failedRules().toString());
+    @EnumSource(Conformance.class)
+    void awkwardTitlesStayCompliant(Conformance level) throws Exception {
+        for (var title : new String[] {"Rechnung & Müller <1>", "Rechnung \uD83D\uDE00", "Zeile 1\nZeile 2"}) {
+            var result = archive(BufferedImage.TYPE_INT_RGB, level, title);
+            assertTrue(result.validation().compliant(), title + ": " + result.validation().failedRules());
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void oneArchiverServesManyThreads() throws Exception {
+        Path scan = dir.resolve("shared.png");
+        ImageIO.write(new BufferedImage(30, 30, BufferedImage.TYPE_INT_RGB), "png", scan.toFile());
+        var archiver = PdfaArchiver.builder().validator(new VeraPdfValidator()).build();
+        var request = ArchiveRequest.builder().addPages(ImageSource.of(scan)).build();
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+        try {
+            var results = new java.util.ArrayList<java.util.concurrent.Future<Boolean>>();
+            for (int i = 0; i < 8; i++) {
+                results.add(pool.submit(() -> archiver.archive(request).validation().compliant()));
+            }
+            for (var result : results) {
+                assertTrue(result.get());
+            }
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @org.junit.jupiter.api.Test

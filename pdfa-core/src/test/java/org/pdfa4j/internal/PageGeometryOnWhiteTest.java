@@ -25,6 +25,20 @@ class PageGeometryOnWhiteTest {
         }
     }
 
+    @Test
+    void clampsInvalidPremultipliedGreyToWhite() {
+        for (int bits : new int[] {8, 16}) {
+            int type = bits == 8 ? DataBuffer.TYPE_BYTE : DataBuffer.TYPE_USHORT;
+            var model = new ComponentColorModel(ColorSpace.getInstance(ColorSpace.CS_GRAY), true, true,
+                    Transparency.TRANSLUCENT, type);
+            var raster = Raster.createInterleavedRaster(type, 1, 1, 2, null);
+            raster.setSample(0, 0, 0, (1 << bits) - 1); // grey 100 %, alpha 0: brighter than white
+            raster.setSample(0, 0, 1, 0);
+            var flat = PageGeometry.onWhite(new BufferedImage(model, raster, true, null));
+            assertEquals(255, flat.getRaster().getSample(0, 0, 0), bits + " bit");
+        }
+    }
+
     /** Rows are the alpha values, columns the 256 grey levels, scaled to the bit depth. */
     private static void check(int bits, boolean premultiplied) {
         long max = (1L << bits) - 1;

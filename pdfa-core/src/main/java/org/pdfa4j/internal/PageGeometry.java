@@ -171,7 +171,8 @@ final class PageGeometry {
                 long numerator = premultiplied
                         ? (grey[x] + max - alpha[x]) * 255 * max
                         : ((long) grey[x] * alpha[x] + (max - alpha[x]) * max) * 255;
-                out[x] = (int) ((2 * numerator + max * max) / (2 * max * max));
+                // Invalid premultiplied data (grey above alpha) would exceed white and wrap.
+                out[x] = (int) Math.min(255, (2 * numerator + max * max) / (2 * max * max));
             }
             to.setSamples(0, y, width, 1, 0, out);
         }

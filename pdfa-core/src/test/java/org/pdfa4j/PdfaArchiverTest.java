@@ -142,7 +142,8 @@ class PdfaArchiverTest {
 
     @Test
     void keepsAwkwardTitlesIdenticalInBothPlaces() throws Exception {
-        for (var title : List.of("Rechnung & Müller <1>", "Rechnung \uD83D\uDE00", "Zeile 1\nZeile 2")) {
+        for (var title : List.of("Rechnung & Müller <1>", "Rechnung \uD83D\uDE00", "Zeile 1\nZeile 2",
+                "a\tb", "a\rb", "a\u0085b", "", "  padded  ")) {
             try (var doc = Loader.loadPDF(archive(Conformance.PDFA_3U, title))) {
                 assertEquals(title, doc.getDocumentInformation().getTitle());
                 assertEquals(title, xmp(doc).getDublinCoreSchema().getTitle());
