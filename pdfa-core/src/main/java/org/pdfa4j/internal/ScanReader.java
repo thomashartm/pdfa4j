@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Objects;
@@ -70,11 +71,10 @@ public final class ScanReader {
     /** Works on a copy of the stream, because the decoders jump around in the file. */
     public void read(String name, Callable<InputStream> content, PageConsumer consumer) throws IOException {
         var copy = Files.createTempFile("pdfa4j", ".scan"); // only the owner can open it
-        try {
+        Closeable deleteCopy = () -> Files.deleteIfExists(copy); // scans hold personal data
+        try (deleteCopy) {
             copy(name, content, copy);
             read(copy, name, consumer);
-        } finally {
-            Files.delete(copy); // scans hold personal data
         }
     }
 
@@ -88,7 +88,8 @@ public final class ScanReader {
             in.close();
             return null;
         });
-        try (closeStream; var out = Files.newOutputStream(target)) {
+        // WRITE alone never creates a file: a new one would not be private.
+        try (closeStream; var out = Files.newOutputStream(target, StandardOpenOption.WRITE)) {
             var buffer = new byte[8192];
             long size = 0;
             int n;

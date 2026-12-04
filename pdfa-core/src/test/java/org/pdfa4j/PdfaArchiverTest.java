@@ -19,6 +19,7 @@ import java.awt.image.IndexColorModel;
 import java.awt.image.Raster;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
@@ -233,7 +234,21 @@ class PdfaArchiverTest {
         assertEquals(before, tempFiles());
     }
 
-    private static Set<Path> tempFiles() throws IOException {
+    @Test
+    void aMissingTempFileDoesNotHideTheFirstError() throws Exception {
+        var failure = new IOException("disk full");
+        try (var document = new PDDocument() {
+            @Override
+            public void save(File file) throws IOException {
+                Files.delete(file.toPath());
+                throw failure;
+            }
+        }) {
+            assertSame(failure, assertThrows(IOException.class, () -> PdfaArchiver.save(document)));
+        }
+    }
+
+    static Set<Path> tempFiles() throws IOException {
         try (var files = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
             return files.filter(f -> f.getFileName().toString().startsWith("pdfa4j")).collect(Collectors.toSet());
         }

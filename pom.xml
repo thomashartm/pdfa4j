@@ -101,6 +101,10 @@
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-surefire-plugin</artifactId>
           <version>3.6.1</version>
+          <configuration>
+            <!-- Tests look for leftover temp files, so no other program may use their temp directory. -->
+            <argLine>"-Djava.io.tmpdir=${project.build.directory}"</argLine>
+          </configuration>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>

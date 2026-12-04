@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 thomashartm, olliejp
 package org.pdfa4j;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -8,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -15,7 +17,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteOrder;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
@@ -24,7 +28,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.locks.LockSupport;
-import java.util.stream.Collectors;
 import javax.imageio.ImageIO;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
@@ -35,6 +38,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 class StreamSourceTest {
 
+    private static final boolean POSIX = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+
     @TempDir
     Path dir;
 
@@ -42,12 +47,12 @@ class StreamSourceTest {
 
     @BeforeEach
     void listTempFiles() throws IOException {
-        before = tempFiles();
+        before = PdfaArchiverTest.tempFiles();
     }
 
     @AfterEach
     void leavesNoTempFileBehind() throws IOException {
-        assertEquals(before, tempFiles());
+        assertEquals(before, PdfaArchiverTest.tempFiles());
     }
 
     @Test
@@ -72,7 +77,9 @@ class StreamSourceTest {
             events.add("page");
             var copy = newTempFiles();
             assertEquals(1, copy.size());
-            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(copy.get(0))));
+            if (POSIX) {
+                assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(copy.get(0))));
+            }
             return List.of();
         }).build();
         var once = List.of("open a", "close a", "page", "open b", "close b", "page");
@@ -106,6 +113,44 @@ class StreamSourceTest {
         }).build();
         var request = ArchiveRequest.builder().addPages(ImageSource.of("a.png", () -> new ByteArrayInputStream(png())));
         assertSame(failure, assertThrows(IOException.class, () -> archiver.archive(request.build())));
+    }
+
+    @Test
+    void aMissingCopyHidesNoErrorAndLosesNoPdf() throws Exception {
+        assumeTrue(POSIX, "Windows does not delete open files");
+        var source = ImageSource.of("a.png", () -> new ByteArrayInputStream(png()));
+        var request = ArchiveRequest.builder().addPages(source).build();
+        var builder = PdfaArchiver.builder().validator(PdfaValidator.none());
+        builder.ocrEngine((page, dpi) -> {
+            deleteCopy();
+            return List.of();
+        }).build().archive(request);
+        var failure = new IOException("OCR failed");
+        var archiver = builder.ocrEngine((page, dpi) -> {
+            deleteCopy();
+            throw failure;
+        }).build();
+        assertSame(failure, assertThrows(IOException.class, () -> archiver.archive(request)));
+        var offline = new IOException("connection reset");
+        assertIoError(offline, () -> {
+            deleteCopy();
+            throw offline;
+        });
+    }
+
+    /** A new file would not be private. */
+    @Test
+    void neverCreatesTheCopyAgain() {
+        assertThrows(NoSuchFileException.class, () -> archive(Limits.defaults(), ImageSource.of("a.png", () -> {
+            deleteCopy();
+            return new ByteArrayInputStream(png());
+        })));
+    }
+
+    private void deleteCopy() throws IOException {
+        for (var file : newTempFiles()) {
+            Files.delete(file);
+        }
     }
 
     @Test
@@ -288,12 +333,6 @@ class StreamSourceTest {
     }
 
     private List<Path> newTempFiles() throws IOException {
-        return tempFiles().stream().filter(file -> !before.contains(file)).toList();
-    }
-
-    private static Set<Path> tempFiles() throws IOException {
-        try (var files = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
-            return files.filter(f -> f.getFileName().toString().startsWith("pdfa4j")).collect(Collectors.toSet());
-        }
+        return PdfaArchiverTest.tempFiles().stream().filter(file -> !before.contains(file)).toList();
     }
 }

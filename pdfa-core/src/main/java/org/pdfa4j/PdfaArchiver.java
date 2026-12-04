@@ -2,6 +2,7 @@
 // Copyright 2026 thomashartm, olliejp
 package org.pdfa4j;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.security.SecureRandom;
@@ -111,12 +112,11 @@ public final class PdfaArchiver {
     /** Saves through a temp file: a growing buffer would hold the PDF twice. */
     static byte[] save(PDDocument document) throws IOException {
         var file = Files.createTempFile("pdfa4j", ".pdf");
-        try {
+        Closeable deleteFile = () -> Files.deleteIfExists(file); // scans hold personal data
+        try (deleteFile) {
             document.save(file.toFile());
             // shortcut: the PDF is held in memory once, return a file when outputs exceed the heap or 2 GB
             return Files.readAllBytes(file);
-        } finally {
-            Files.delete(file); // scans hold personal data
         }
     }
 

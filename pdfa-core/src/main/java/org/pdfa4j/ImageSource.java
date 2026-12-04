@@ -32,7 +32,8 @@ public abstract class ImageSource {
 
     /**
      * A file from a data stream, for example from cloud storage or a web upload. While its pages are read, the temp
-     * directory holds a copy that only the owner can read.
+     * directory holds a copy that only the owner can read. On Windows, the copy has the access rights of that
+     * directory.
      *
      * @param name appears in error messages
      * @param content opens a new stream. Each archive call uses it once, when it reaches this source, and closes the
