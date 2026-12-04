@@ -7,8 +7,10 @@ import java.nio.file.Files;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSString;
 import org.apache.pdfbox.io.IOUtils;
@@ -52,25 +54,27 @@ public final class PdfaArchiver {
         // A timeout beyond 292 years saturates, which means "never".
         long allowed = limits.timeout().isNegative() ? 0
                 : limits.timeout().compareTo(MAX_TIMEOUT) > 0 ? Long.MAX_VALUE : limits.timeout().toNanos();
-        var pages = new int[1];
-        var reader = new ScanReader(limits, () -> checkTime(start, allowed));
+        var pages = new int[1]; // finished pages
+        var actions = new ArrayList<String>();
+        Consumer<String> changes = change -> actions.add("Page " + (pages[0] + 1) + ": " + change);
+        var reader = new ScanReader(limits, () -> checkTime(start, allowed), changes);
         byte[] pdf;
-        List<String> actions;
         try (var document = new PDDocument(IOUtils.createTempFileOnlyStreamCache())) {
-            var textLayer = new TextLayer(document);
+            var textLayer = new TextLayer(document, changes);
             for (var source : request.pages()) {
                 reader.read(source, (image, dpi) -> {
-                    if (++pages[0] > limits.maxPages()) {
+                    if (pages[0] >= limits.maxPages()) {
                         throw new LimitExceededException("More than " + limits.maxPages() + " pages");
                     }
                     checkTime(start, allowed);
                     // Before OCR: an engine may change the image it gets.
-                    var picture = ImageEncoder.encode(document, image);
+                    var picture = ImageEncoder.encode(document, image, changes);
                     var words = ocrEngine == null ? List.<OcrWord>of()
                             : Objects.requireNonNull(ocrEngine.recognize(image, dpi), "OcrEngine returned null");
                     // OCR can be slow: check again before the text is written.
                     checkTime(start, allowed);
-                    addPage(document, textLayer, pages[0], picture, dpi, words);
+                    addPage(document, textLayer, pages[0] + 1, picture, dpi, words);
+                    pages[0]++;
                 });
             }
             checkTime(start, allowed);
@@ -78,7 +82,6 @@ public final class PdfaArchiver {
             ColorManager.addOutputIntent(document);
             setFileId(document);
             pdf = save(document);
-            actions = textLayer.actions();
         }
         checkTime(start, allowed);
         var report = validator.validate(pdf, conformance);

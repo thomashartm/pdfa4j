@@ -195,12 +195,12 @@ class PdfaArchiverTest {
     }
 
     @Test
-    void returnsTheValidatorsReportWithoutActions() throws Exception {
+    void returnsTheValidatorsReportAndReadOnlyActions() throws Exception {
         var path = png("a.png", new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB));
         var result = PdfaArchiver.builder().validator(PdfaValidator.none()).build()
                 .archive(ArchiveRequest.builder().addPages(ImageSource.of(path)).build());
         assertEquals(ValidationReport.Status.NOT_CHECKED, result.validation().status());
-        assertEquals(List.of(), result.actions());
+        assertEquals(2, result.actions().size(), result.actions().toString()); // 300 dpi assumed, stored as JPEG
         assertThrows(UnsupportedOperationException.class, () -> result.actions().add("x"));
     }
 

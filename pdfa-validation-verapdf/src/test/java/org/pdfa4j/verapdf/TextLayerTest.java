@@ -203,16 +203,16 @@ class TextLayerTest {
         assertTrue(text.contains("Total") && text.contains("Ende"), text);
         assertTrue(!text.contains("Mix") && !text.contains("Mixed"), text);
         int skippedPerPage = 9;
-        assertEquals(skippedPerPage * 2, result.actions().size(), result.actions().toString());
-        assertTrue(result.actions().stream().anyMatch(a -> a.contains("page 1") && a.contains("\u8ACB\u6C42\u66F8")));
-        assertTrue(result.actions().stream().anyMatch(a -> a.contains("page 2") && a.contains("Mix\u8ACBed")));
+        assertEquals(skippedPerPage * 2, skippedWords(result).size(), result.actions().toString());
+        assertTrue(skippedWords(result).stream().anyMatch(a -> a.contains("Page 1") && a.contains("\u8ACB\u6C42\u66F8")));
+        assertTrue(skippedWords(result).stream().anyMatch(a -> a.contains("Page 2") && a.contains("Mix\u8ACBed")));
     }
 
     @Test
     void emptyPageIsCompliant() throws Exception {
         var result = archive(Conformance.PDFA_3U, 1, (page, dpi) -> List.of());
         assertTrue(result.validation().compliant(), result.validation().failedRules().toString());
-        assertTrue(result.actions().isEmpty());
+        assertEquals(List.of(), skippedWords(result));
     }
 
     @Test
@@ -220,7 +220,7 @@ class TextLayerTest {
         var result = archive(Conformance.PDFA_3U, 1,
                 (page, dpi) -> List.of(new OcrWord("\u8ACB\u6C42\u66F8", 100, 100, 300, 60)));
         assertTrue(result.validation().compliant(), result.validation().failedRules().toString());
-        assertEquals(1, result.actions().size());
+        assertEquals(1, skippedWords(result).size());
         assertTrue(!hasEmbeddedFont(result));
         var known = archive(Conformance.PDFA_3U, 1, (page, dpi) -> List.of(new OcrWord("Total", 100, 100, 300, 60)));
         assertTrue(hasEmbeddedFont(known));
@@ -236,6 +236,10 @@ class TextLayerTest {
         }
         return PdfaArchiver.builder().conformance(level).validator(new VeraPdfValidator()).ocrEngine(engine)
                 .build().archive(request.build());
+    }
+
+    private static List<String> skippedWords(ArchiveResult result) {
+        return result.actions().stream().filter(a -> a.contains("searchable text")).toList();
     }
 
     private static boolean hasEmbeddedFont(ArchiveResult result) throws Exception {

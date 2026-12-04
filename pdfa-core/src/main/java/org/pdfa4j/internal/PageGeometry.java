@@ -12,6 +12,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Consumer;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
 import org.pdfa4j.LimitExceededException;
@@ -39,12 +40,14 @@ final class PageGeometry {
     private final int orientation;
     private final double xDpi;
     private final double yDpi;
+    private final boolean assumedDpi;
 
     private PageGeometry(int orientation, double xDpi, double yDpi) {
         this.orientation = orientation >= 1 && orientation <= 8 ? orientation : 1;
         boolean plausible = plausible(xDpi, yDpi);
         this.xDpi = plausible ? xDpi : DEFAULT_DPI;
         this.yDpi = plausible ? yDpi : DEFAULT_DPI;
+        this.assumedDpi = !plausible;
     }
 
     // Fax scans have a low vertical resolution (98), so only the higher axis must be in range.
@@ -82,14 +85,26 @@ final class PageGeometry {
                 : scaledWidth * scaledHeight;
     }
 
-    /** Puts the image on white, makes its pixels square and turns it upright; keeps its colour model otherwise. */
-    BufferedImage correct(BufferedImage image) {
-        var source = image.getColorModel().hasAlpha() ? onWhite(image) : image;
+    /** Makes the pixels of the image square and turns it upright; keeps its colour model. */
+    BufferedImage correct(BufferedImage source, Consumer<String> changes) {
         int width = source.getWidth();
         int height = source.getHeight();
         // The caller has checked the pixel limit, so the scaled sides fit an int.
         int scaledWidth = Math.toIntExact(scaled(width, xFactor()));
         int scaledHeight = Math.toIntExact(scaled(height, yFactor()));
+        if (assumedDpi) {
+            changes.accept("the file gives no usable resolution, so " + DEFAULT_DPI + " dpi was assumed");
+        }
+        if (scaledWidth != width || scaledHeight != height) {
+            changes.accept("the picture was stretched, because the file has different resolutions for width and height");
+        }
+        if (orientation != 1) {
+            changes.accept("the picture was " + switch (orientation) {
+                case 2, 4 -> "mirrored";
+                case 5, 7 -> "rotated and mirrored";
+                default -> "rotated";
+            } + ", as the file asks for");
+        }
         if (orientation == 1 && scaledWidth == width && scaledHeight == height) {
             return source;
         }
@@ -136,6 +151,20 @@ final class PageGeometry {
 
     private static long scaled(int pixels, double factor) {
         return Math.round(pixels * factor);
+    }
+
+    static boolean hasTransparentPixel(BufferedImage image) {
+        var model = image.getColorModel();
+        Object pixel = null;
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                pixel = image.getRaster().getDataElements(x, y, pixel);
+                if (model.getAlpha(pixel) < 255) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     static BufferedImage onWhite(BufferedImage image) {

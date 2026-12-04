@@ -10,6 +10,7 @@ import java.util.Arrays;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.plugins.tiff.BaselineTIFFTagSet;
@@ -38,15 +39,20 @@ public final class ScanReader {
 
     private final Limits limits;
     private final Runnable deadline;
+    private final Consumer<String> changes;
 
     public ScanReader(Limits limits) {
-        this(limits, () -> {});
+        this(limits, () -> {}, change -> {});
     }
 
-    /** @param deadline run on every read of the file; throws {@link LimitExceededException} when time is up */
-    public ScanReader(Limits limits, Runnable deadline) {
+    /**
+     * @param deadline run on every read of the file; throws {@link LimitExceededException} when time is up
+     * @param changes gets a note for every change to a page, before the page is passed on
+     */
+    public ScanReader(Limits limits, Runnable deadline, Consumer<String> changes) {
         this.limits = Objects.requireNonNull(limits, "limits");
         this.deadline = Objects.requireNonNull(deadline, "deadline");
+        this.changes = Objects.requireNonNull(changes, "changes");
     }
 
     /**
@@ -128,27 +134,47 @@ public final class ScanReader {
                 throw new LimitExceededException(
                         name + " page " + (index + 1) + " has " + pixels + " pixels, limit is " + limits.maxPixelsPerPage());
             }
-            checkColours(reader, index, name);
+            boolean converted = checkColours(reader, index, name);
             var image = reader.read(index);
             if (reader.getFormatName().equalsIgnoreCase("jpeg") && !endsWithEoi(in)) {
                 // libjpeg only warns (in the user's language) and returns a partly grey page.
                 throw new IOException("JPEG has no end-of-image marker");
             }
             // Nested, so that no variable keeps an older copy of the page in memory.
-            return geometry.correct(toSrgb(image, reader, index));
+            return geometry.correct(onWhite(toSrgb(image, reader, index, converted)), changes);
         } catch (IOException | RuntimeException e) {
             throw unreadable(name, index, e);
         }
     }
 
-    private static BufferedImage toSrgb(BufferedImage image, ImageReader reader, int index) throws IOException {
-        return reader.getFormatName().equals("png")
+    private BufferedImage toSrgb(BufferedImage image, ImageReader reader, int index, boolean converted)
+            throws IOException {
+        var srgb = reader.getFormatName().equals("png")
                 ? ColorManager.applyPngProfile(image, reader.getImageMetadata(index)) : ColorManager.toSrgb(image);
+        if (converted || srgb != image) {
+            changes.accept("the colours were converted to sRGB");
+        }
+        return srgb;
     }
 
-    /** Refuses pages that need too much memory per pixel, and CMYK, which the JDK shows in wrong colours. */
-    private static void checkColours(ImageReader reader, int index, String name) throws IOException {
-        var type = reader.getImageTypes(index).next(); // the one that read() uses
+    private BufferedImage onWhite(BufferedImage image) {
+        if (!image.getColorModel().hasAlpha()) {
+            return image;
+        }
+        if (PageGeometry.hasTransparentPixel(image)) {
+            changes.accept("transparent parts were put on white");
+        }
+        return PageGeometry.onWhite(image);
+    }
+
+    /**
+     * Refuses pages that need too much memory per pixel, and CMYK, which the JDK shows in wrong colours.
+     *
+     * @return whether the page has an RGB colour profile other than sRGB
+     */
+    private static boolean checkColours(ImageReader reader, int index, String name) throws IOException {
+        var types = reader.getImageTypes(index);
+        var type = types.next(); // the one that read() uses
         int samples = type.getNumBands();
         int bits = Arrays.stream(type.getSampleModel().getSampleSize()).max().orElseThrow();
         var page = name + " page " + (index + 1);
@@ -159,6 +185,12 @@ public final class ScanReader {
         if (type.getColorModel().getColorSpace().getType() == ColorSpace.TYPE_CMYK) {
             throw new UnsupportedInputException(page + " has CMYK colours, convert it to RGB first");
         }
+        boolean profile = ColorManager.needsConversion(type.getColorModel());
+        while (types.hasNext()) {
+            // The JPEG reader converts by itself, and offers the original colours as a second type.
+            profile |= ColorManager.needsConversion(types.next().getColorModel());
+        }
+        return profile;
     }
 
     // After a full decode the stream sits right behind the end marker; extra bytes after it are fine.

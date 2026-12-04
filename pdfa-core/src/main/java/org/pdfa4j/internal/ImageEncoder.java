@@ -6,6 +6,7 @@ import java.awt.color.ColorSpace;
 import java.awt.image.BufferedImage;
 import java.awt.image.IndexColorModel;
 import java.io.IOException;
+import java.util.function.Consumer;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.graphics.image.CCITTFactory;
 import org.apache.pdfbox.pdmodel.graphics.image.JPEGFactory;
@@ -23,7 +24,8 @@ public final class ImageEncoder {
 
     private ImageEncoder() {}
 
-    public static PDImageXObject encode(PDDocument document, BufferedImage image) throws IOException {
+    public static PDImageXObject encode(PDDocument document, BufferedImage image, Consumer<String> changes)
+            throws IOException {
         if (isBlackAndWhite(image)) {
             return CCITTFactory.createFromImage(document, image);
         }
@@ -31,6 +33,7 @@ public final class ImageEncoder {
             throw new UnsupportedInputException("Page of " + image.getWidth() + "x" + image.getHeight()
                     + " pixels is too large: JPEG allows at most " + MAX_JPEG_SIDE + " pixels per side");
         }
+        changes.accept("the picture was stored as a JPEG, which can change fine details");
         return JPEGFactory.createFromImage(document, eightBit(image), JPEG_QUALITY);
     }
 
