@@ -48,6 +48,16 @@ public final class PdfaArchiver {
         return new Builder();
     }
 
+    /**
+     * Reads the pages one after another. Each page is corrected, stored and then given to the OCR engine, if there is
+     * one. After the last page, the PDF gets its metadata and the validator checks it.
+     *
+     * @throws UnsupportedInputException if a file is not a readable TIFF, JPEG or PNG, or has a page that cannot be
+     *         stored, for example with CMYK colours
+     * @throws LimitExceededException if the request exceeds the {@link Limits}
+     * @throws PdfaComplianceException if the validator finds the PDF not compliant
+     * @throws IOException if a file cannot be read or a temp file cannot be written, or the OCR engine throws it
+     */
     public ArchiveResult archive(ArchiveRequest request) throws IOException {
         Objects.requireNonNull(request, "request");
         long start = System.nanoTime();

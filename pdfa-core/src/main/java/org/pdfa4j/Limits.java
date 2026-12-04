@@ -7,7 +7,8 @@ import java.util.Objects;
 
 /**
  * Limits for one archive call. The timeout stops reading a page, including a page that is still being decoded, and
- * is checked between pages and before validation. It does not stop the writing of one page or the validator.
+ * is checked between pages and before validation. It does not stop the writing of one page, a slow OCR call or the
+ * validator.
  *
  * <p>Memory: a page with the default 70 million pixels (A3 at 600 dpi) needs up to 1 GB of heap with 8 bits per
  * sample, and up to 1.6 GB with 16 bits or with transparency. Every parallel call needs this much, and on top of it the

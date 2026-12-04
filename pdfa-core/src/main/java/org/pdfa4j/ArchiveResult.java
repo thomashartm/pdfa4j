@@ -29,6 +29,7 @@ public final class ArchiveResult {
         }
     }
 
+    /** Writes the PDF. Does not close the stream. */
     public void writeTo(OutputStream out) throws IOException {
         out.write(pdf);
     }
@@ -42,6 +43,11 @@ public final class ArchiveResult {
         return validation;
     }
 
+    /**
+     * Every change to the pages, for the audit trail: one entry per page and change, such as "Page 2: the picture was
+     * rotated, as the file asks for". An unchanged page has no entry. Entries about missing words contain the words, so
+     * they can hold personal data.
+     */
     public List<String> actions() {
         return actions;
     }

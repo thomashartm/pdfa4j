@@ -16,7 +16,7 @@ import java.util.List;
 public interface OcrEngine {
 
     /**
-     * @param page the upright page image, the same one that is drawn into the PDF
+     * @param page the upright page image. The PDF already has its own copy, so changes to it have no effect there.
      * @param dpi the resolution of the image
      * @return the words found, with boxes in pixels of {@code page}; never null
      */

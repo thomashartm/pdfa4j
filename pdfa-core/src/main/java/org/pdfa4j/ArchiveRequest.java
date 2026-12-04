@@ -36,6 +36,7 @@ public final class ArchiveRequest {
 
         private Builder() {}
 
+        /** Adds all pages of a TIFF, or the picture of a JPEG or PNG. */
         public Builder addPages(ImageSource source) {
             pages.add(Objects.requireNonNull(source, "source"));
             return this;
