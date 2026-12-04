@@ -23,6 +23,7 @@ final class PageGeometry {
     private static final int DEFAULT_DPI = 300;
     private static final int MIN_DPI = 100;
     private static final int MAX_DPI = 1200;
+    private static final int MAX_AXIS_RATIO = 4;
     private static final double MM_PER_INCH = 25.4;
     private static final double CM_PER_INCH = 2.54;
     private static final String TIFF_FORMAT = "javax_imageio_tiff_image_1.0";
@@ -36,8 +37,11 @@ final class PageGeometry {
 
     private PageGeometry(int orientation, double xDpi, double yDpi) {
         this.orientation = orientation >= 1 && orientation <= 8 ? orientation : 1;
-        // If either axis makes no sense, the whole value is not to be trusted. NaN fails both comparisons.
-        boolean plausible = xDpi >= MIN_DPI && xDpi <= MAX_DPI && yDpi >= MIN_DPI && yDpi <= MAX_DPI;
+        // Fax scans have a low vertical resolution (98), so only the higher axis must be in range.
+        // If the axes are far apart, neither is trusted. NaN and zero fail the comparisons.
+        double high = Math.max(xDpi, yDpi);
+        double low = Math.min(xDpi, yDpi);
+        boolean plausible = high >= MIN_DPI && high <= MAX_DPI && low > 0 && high / low <= MAX_AXIS_RATIO;
         this.xDpi = plausible ? xDpi : DEFAULT_DPI;
         this.yDpi = plausible ? yDpi : DEFAULT_DPI;
     }

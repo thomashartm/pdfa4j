@@ -361,6 +361,25 @@ class ScanReaderCorrectionTest {
     }
 
     @Test
+    void acceptsFaxResolutionBelowTheLimitOnTheLowerAxis() throws IOException {
+        var plain = new BufferedImage(100, 49, BufferedImage.TYPE_INT_RGB);
+        var page = readAll(tiff("fax204.tif", plain, "204", "98", null)).get(0);
+        assertEquals(204, page.dpi());
+        assertEquals(100, page.image().getWidth());
+        assertEquals(102, page.image().getHeight());
+    }
+
+    @Test
+    void axesMoreThanFourTimesApartAreNotTrusted() throws IOException {
+        var plain = new BufferedImage(100, 50, BufferedImage.TYPE_INT_RGB);
+        var page = readAll(tiff("far.tif", plain, "1000", "200", null)).get(0);
+        assertEquals(300, page.dpi());
+        assertEquals(100, page.image().getWidth());
+        assertEquals(50, page.image().getHeight());
+        assertEquals(200, readAll(tiff("four.tif", plain, "200", "50", null)).get(0).dpi());
+    }
+
+    @Test
     void scalesBeforeRotating() throws IOException {
         var plain = new BufferedImage(100, 50, BufferedImage.TYPE_INT_RGB);
         var page = readAll(tiff("fax6.tif", plain, "100", "200", 6)).get(0);
