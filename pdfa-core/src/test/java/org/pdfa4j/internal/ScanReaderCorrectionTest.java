@@ -269,6 +269,16 @@ class ScanReaderCorrectionTest {
     }
 
     @Test
+    void invalidTiffOrientationKeepsTheDpiAndDoesNotRotate() throws IOException {
+        for (int invalid : new int[] {0, 9}) {
+            var path = tiff("invalid" + invalid + ".tif", marked(BufferedImage.TYPE_INT_RGB), "200", "200", invalid);
+            var page = readAll(path).get(0);
+            assertEquals(200, page.dpi(), "orientation " + invalid);
+            assertMarks(ORIENTATIONS[0], page.image());
+        }
+    }
+
+    @Test
     void rotatesLittleEndianExif() throws IOException {
         var entry = "1201" + "0300" + "01000000" + "0600" + "0000";
         var hex = "ffe10022" + "457869660000" + "49492a0008000000" + "0100" + entry + "00000000";

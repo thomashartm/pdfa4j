@@ -158,10 +158,11 @@ final class PageGeometry {
             yDpi = dpiFromPixelSize(child(dimension, "VerticalPixelSize"));
         }
         int orientation = 1;
-        if (dimension != null && child(dimension, "ImageOrientation") != null) {
-            // The TIFF plugin names the EXIF values 1 to 8 in this order.
-            orientation = ORIENTATION_NAMES.indexOf(
-                    child(dimension, "ImageOrientation").getAttributes().getNamedItem("value").getNodeValue()) + 1;
+        var node = dimension == null ? null : child(dimension, "ImageOrientation");
+        // The value is null for an invalid tag such as 0. The TIFF plugin names the EXIF values 1 to 8 in this order.
+        var name = node == null ? null : node.getAttributes().getNamedItem("value");
+        if (name != null && name.getNodeValue() != null) {
+            orientation = ORIENTATION_NAMES.indexOf(name.getNodeValue()) + 1;
         }
         return new PageGeometry(orientation, xDpi, yDpi);
     }
