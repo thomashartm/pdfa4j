@@ -4,10 +4,10 @@ package org.pdfa4j.internal;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicBoolean;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.FileImageInputStream;
+import javax.imageio.stream.ImageInputStream;
 import org.pdfa4j.ImageSource;
 import org.pdfa4j.LimitExceededException;
 import org.pdfa4j.Limits;
@@ -41,20 +41,11 @@ public final class ScanReader {
                 throw new UnsupportedInputException("Not a readable image: " + name);
             }
             var reader = readers.next();
-            var truncated = new AtomicBoolean();
-            // The JDK reports cut-off files only as warnings. These texts are not localized:
-            // "Ignored java.io.EOFException" comes from the TIFF reader, the other from libjpeg.
-            reader.addIIOReadWarningListener((origin, warning) -> {
-                if (warning.startsWith("Ignored java.io.EOFException")
-                        || warning.contains("premature end of data segment")) {
-                    truncated.set(true);
-                }
-            });
             try {
                 reader.setInput(in);
                 // Never count pages up front: a hostile TIFF can chain its pages in a loop.
-                for (int i = 0; hasPage(reader, i, name, truncated); i++) {
-                    consumer.accept(decode(reader, i, name, truncated), DEFAULT_DPI);
+                for (int i = 0; hasPage(reader, i, name); i++) {
+                    consumer.accept(decode(reader, i, name, in), DEFAULT_DPI);
                 }
             } finally {
                 reader.dispose();
@@ -62,13 +53,13 @@ public final class ScanReader {
         }
     }
 
-    private static boolean hasPage(ImageReader reader, int index, String name, AtomicBoolean truncated) {
+    private static boolean hasPage(ImageReader reader, int index, String name) {
         try {
             reader.getWidth(index);
             return true;
         } catch (IndexOutOfBoundsException e) {
             // Only the JDK's own "no such page" signal; array errors from corrupt data are subclasses.
-            if (index > 0 && !truncated.get() && e.getClass() == IndexOutOfBoundsException.class) {
+            if (index > 0 && e.getClass() == IndexOutOfBoundsException.class) {
                 return false;
             }
             throw unreadable(name, index, e);
@@ -77,7 +68,7 @@ public final class ScanReader {
         }
     }
 
-    private BufferedImage decode(ImageReader reader, int index, String name, AtomicBoolean truncated) {
+    private BufferedImage decode(ImageReader reader, int index, String name, ImageInputStream in) {
         try {
             // Header check first: a hostile file must not make us allocate the pixels.
             long pixels = (long) reader.getWidth(index) * reader.getHeight(index);
@@ -86,8 +77,9 @@ public final class ScanReader {
                         name + " page " + (index + 1) + " has " + pixels + " pixels, limit is " + limits.maxPixelsPerPage());
             }
             var image = reader.read(index);
-            if (truncated.get()) {
-                throw new IOException("file is cut off");
+            if (reader.getFormatName().equalsIgnoreCase("jpeg") && !endsWithEoi(in)) {
+                // libjpeg only warns (in the user's language) and returns a partly grey page.
+                throw new IOException("JPEG has no end-of-image marker");
             }
             return image;
         } catch (LimitExceededException e) {
@@ -95,6 +87,16 @@ public final class ScanReader {
         } catch (IOException | RuntimeException e) {
             throw unreadable(name, index, e);
         }
+    }
+
+    // After a full decode the stream sits right behind the end marker; extra bytes after it are fine.
+    private static boolean endsWithEoi(ImageInputStream in) throws IOException {
+        long end = in.getStreamPosition();
+        if (end < 2) {
+            return false;
+        }
+        in.seek(end - 2);
+        return in.readUnsignedShort() == 0xFFD9;
     }
 
     private static UnsupportedInputException unreadable(String name, int index, Throwable cause) {

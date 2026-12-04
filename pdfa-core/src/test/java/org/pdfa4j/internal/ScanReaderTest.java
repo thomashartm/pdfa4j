@@ -9,17 +9,21 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.time.Duration;
 import java.util.List;
 import java.util.Random;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.metadata.IIOMetadataNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pdfa4j.ImageSource;
@@ -35,14 +39,24 @@ class ScanReaderTest {
     private final ScanReader reader = new ScanReader(Limits.defaults());
 
     private Path tiff(String name, int... widths) throws IOException {
+        return tiff(name, ByteOrder.BIG_ENDIAN, widths);
+    }
+
+    private Path tiff(String name, ByteOrder order, int... widths) throws IOException {
         var path = dir.resolve(name);
         var writer = ImageIO.getImageWritersByFormatName("tiff").next();
         try (var out = ImageIO.createImageOutputStream(path.toFile())) {
             writer.setOutput(out);
+            var streamMetadata = writer.getDefaultStreamMetadata(null);
+            var root = new IIOMetadataNode(streamMetadata.getNativeMetadataFormatName());
+            var byteOrder = new IIOMetadataNode("ByteOrder");
+            byteOrder.setAttribute("value", order.toString());
+            root.appendChild(byteOrder);
+            streamMetadata.setFromTree(streamMetadata.getNativeMetadataFormatName(), root);
             for (int i = 0; i < widths.length; i++) {
                 var image = new IIOImage(new BufferedImage(widths[i], 50, BufferedImage.TYPE_INT_RGB), null, null);
                 if (i == 0) {
-                    writer.prepareWriteSequence(null);
+                    writer.prepareWriteSequence(streamMetadata);
                 }
                 writer.writeToSequence(image, null);
             }
@@ -131,7 +145,11 @@ class ScanReaderTest {
                 () -> reader.read(ImageSource.of(path), (image, dpi) -> { throw unchecked; })));
     }
 
-    // Offset of the next-IFD pointer of the first page of a big-endian (ImageIO-written) TIFF.
+    private static ByteBuffer wrap(byte[] tiff) {
+        return ByteBuffer.wrap(tiff).order(tiff[0] == 'I' ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN);
+    }
+
+    // Offset of the next-IFD pointer of the first page of a TIFF.
     private static int firstNextPointer(ByteBuffer tiff) {
         int ifd = tiff.getInt(4);
         return ifd + 2 + 12 * tiff.getShort(ifd);
@@ -141,7 +159,7 @@ class ScanReaderTest {
     void doesNotWalkAnEndlessTiffUpFront() throws IOException {
         var path = tiff("loop.tif", 20);
         var bytes = Files.readAllBytes(path);
-        var buffer = ByteBuffer.wrap(bytes);
+        var buffer = wrap(bytes);
         buffer.putInt(firstNextPointer(buffer), buffer.getInt(4));
         Files.write(path, bytes);
         var failure = new IOException("enough");
@@ -161,7 +179,7 @@ class ScanReaderTest {
     void tiffCutBeforeALaterPageHeaderIsNotTheEndOfTheFile() throws IOException {
         var path = tiff("cut.tif", 20, 30, 40);
         var bytes = Files.readAllBytes(path);
-        var secondIfd = ByteBuffer.wrap(bytes).getInt(firstNextPointer(ByteBuffer.wrap(bytes)));
+        var secondIfd = wrap(bytes).getInt(firstNextPointer(wrap(bytes)));
         Files.write(path, Arrays.copyOf(bytes, secondIfd));
         var pages = new ArrayList<Integer>();
         var e = assertThrows(UnsupportedInputException.class,
@@ -188,7 +206,7 @@ class ScanReaderTest {
                 image.setRGB(x, y, random.nextInt());
             }
         }
-        var out = new java.io.ByteArrayOutputStream();
+        var out = new ByteArrayOutputStream();
         ImageIO.write(image, format, out);
         return out.toByteArray();
     }
@@ -212,5 +230,86 @@ class ScanReaderTest {
         var padded = Arrays.copyOf(bytes, bytes.length + 64);
         var path = Files.write(dir.resolve("padded.jpg"), padded);
         assertEquals(1, readAll(path).size());
+    }
+
+    @Test
+    void rejectsJpegMissingOnlyItsEndMarker() throws IOException {
+        for (var progressive : List.of(false, true)) {
+            var bytes = jpeg(progressive);
+            var path = Files.write(dir.resolve("noeoi-" + progressive + ".jpg"), Arrays.copyOf(bytes, bytes.length - 2));
+            assertThrows(UnsupportedInputException.class, () -> readAll(path), "progressive " + progressive);
+        }
+    }
+
+    @Test
+    void rejectsProgressiveJpegCutBeforeALaterScan() throws IOException {
+        var bytes = jpeg(true);
+        var cuts = new ArrayList<Integer>();
+        for (int i = 1; i < bytes.length; i++) {
+            if ((bytes[i - 1] & 0xFF) == 0xFF && (bytes[i] & 0xFF) == 0xDA) {
+                cuts.add(i - 1);
+            }
+        }
+        assertTrue(cuts.size() > 2, "expected several scans, found " + cuts.size());
+        for (int cut : cuts.subList(1, cuts.size())) {
+            var path = Files.write(dir.resolve("scan-cut-" + cut + ".jpg"), Arrays.copyOf(bytes, cut));
+            assertThrows(UnsupportedInputException.class, () -> readAll(path), "cut at " + cut);
+        }
+    }
+
+    @Test
+    void readsIntactProgressiveJpeg() throws IOException {
+        var path = Files.write(dir.resolve("progressive.jpg"), jpeg(true));
+        assertEquals(1, readAll(path).size());
+    }
+
+    @Test
+    void rejectsTiffWithAZeroFilledPageHeader() throws IOException {
+        for (var order : List.of(ByteOrder.BIG_ENDIAN, ByteOrder.LITTLE_ENDIAN)) {
+            for (int zeroed : new int[] {1, 2, 3}) {
+                var path = tiff("zero-" + order + zeroed + ".tif", order, 20, 30, 40);
+                var bytes = Files.readAllBytes(path);
+                var buffer = wrap(bytes);
+                int ifd = buffer.getInt(4);
+                for (int i = 0; i < Math.min(zeroed, 2); i++) {
+                    ifd = buffer.getInt(ifd + 2 + 12 * buffer.getShort(ifd));
+                }
+                // zeroed == 3: everything from the last page header to the end of the file
+                int length = zeroed == 3 ? bytes.length - ifd : 2 + 12 * buffer.getShort(ifd) + 4;
+                Arrays.fill(bytes, ifd, ifd + length, (byte) 0);
+                Files.write(path, bytes);
+                var e = assertThrows(UnsupportedInputException.class, () -> readAll(path), order + " page " + zeroed);
+                assertTrue(e.getMessage().contains("zero-"), e.getMessage());
+            }
+        }
+    }
+
+    @Test
+    void readsLittleEndianTiff() throws IOException {
+        var pages = readAll(tiff("le.tif", ByteOrder.LITTLE_ENDIAN, 20, 30, 40));
+        assertEquals(List.of(20, 30, 40), pages.stream().map(BufferedImage::getWidth).toList());
+    }
+
+    private byte[] jpeg(boolean progressive) throws IOException {
+        var image = new BufferedImage(200, 200, BufferedImage.TYPE_INT_RGB);
+        var random = new Random(1);
+        for (int x = 0; x < 200; x++) {
+            for (int y = 0; y < 200; y++) {
+                image.setRGB(x, y, random.nextInt());
+            }
+        }
+        var writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+        var param = writer.getDefaultWriteParam();
+        if (progressive) {
+            param.setProgressiveMode(ImageWriteParam.MODE_DEFAULT);
+        }
+        var bytes = new ByteArrayOutputStream();
+        try (var out = ImageIO.createImageOutputStream(bytes)) {
+            writer.setOutput(out);
+            writer.write(null, new IIOImage(image, null, null), param);
+        } finally {
+            writer.dispose();
+        }
+        return bytes.toByteArray();
     }
 }
