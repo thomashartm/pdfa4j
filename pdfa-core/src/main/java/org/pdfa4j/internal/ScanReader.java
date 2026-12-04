@@ -3,6 +3,7 @@ package org.pdfa4j.internal;
 
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.util.Locale;
 import java.util.Objects;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
@@ -44,7 +45,9 @@ public final class ScanReader {
             try {
                 reader.setInput(in);
                 // Never count pages up front: a hostile TIFF can chain its pages in a loop.
-                for (int i = 0; hasPage(reader, i, name); i++) {
+                // Only TIFF has pages. Phone JPEGs often carry a second image (preview, HDR map) behind the first.
+                boolean multiPage = reader.getFormatName().toLowerCase(Locale.ROOT).startsWith("tif");
+                for (int i = 0; (i == 0 || multiPage) && hasPage(reader, i, name); i++) {
                     consumer.accept(decode(reader, i, name, in), DEFAULT_DPI);
                 }
             } finally {

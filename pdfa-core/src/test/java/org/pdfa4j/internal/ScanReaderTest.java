@@ -312,4 +312,18 @@ class ScanReaderTest {
         }
         return bytes.toByteArray();
     }
+
+    @Test
+    void readsOnlyTheFirstImageOfAJpegWithAHiddenSecondOne() throws IOException {
+        var first = new BufferedImage(300, 200, BufferedImage.TYPE_INT_RGB);
+        var second = new BufferedImage(100, 100, BufferedImage.TYPE_INT_RGB);
+        var bytes = new ByteArrayOutputStream();
+        ImageIO.write(first, "jpg", bytes);
+        ImageIO.write(second, "jpg", bytes);
+        var path = Files.write(dir.resolve("photo.jpg"), bytes.toByteArray());
+        var pages = readAll(path);
+        assertEquals(1, pages.size());
+        assertEquals(300, pages.get(0).getWidth());
+        assertEquals(200, pages.get(0).getHeight());
+    }
 }
