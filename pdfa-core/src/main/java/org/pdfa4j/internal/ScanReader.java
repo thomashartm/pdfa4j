@@ -17,9 +17,6 @@ import org.pdfa4j.UnsupportedInputException;
 /** Reads the pages of an image file one at a time. */
 public final class ScanReader {
 
-    // Real resolution handling comes with ticket 04.
-    private static final int DEFAULT_DPI = 300;
-
     @FunctionalInterface
     public interface PageConsumer {
         void accept(BufferedImage image, int dpi) throws IOException;
@@ -48,7 +45,8 @@ public final class ScanReader {
                 // Only TIFF has pages. Phone JPEGs often carry a second image (preview, HDR map) behind the first.
                 boolean multiPage = reader.getFormatName().toLowerCase(Locale.ROOT).startsWith("tif");
                 for (int i = 0; (i == 0 || multiPage) && hasPage(reader, i, name); i++) {
-                    consumer.accept(decode(reader, i, name, in), DEFAULT_DPI);
+                    var geometry = PageGeometry.read(reader, i, in);
+                    consumer.accept(decode(reader, i, name, in, geometry), geometry.dpi());
                 }
             } finally {
                 reader.dispose();
@@ -71,10 +69,11 @@ public final class ScanReader {
         }
     }
 
-    private BufferedImage decode(ImageReader reader, int index, String name, ImageInputStream in) {
+    private BufferedImage decode(
+            ImageReader reader, int index, String name, ImageInputStream in, PageGeometry geometry) {
         try {
             // Header check first: a hostile file must not make us allocate the pixels.
-            long pixels = (long) reader.getWidth(index) * reader.getHeight(index);
+            long pixels = geometry.correctedPixels(reader.getWidth(index), reader.getHeight(index));
             if (pixels > limits.maxPixelsPerPage()) {
                 throw new LimitExceededException(
                         name + " page " + (index + 1) + " has " + pixels + " pixels, limit is " + limits.maxPixelsPerPage());
@@ -84,7 +83,7 @@ public final class ScanReader {
                 // libjpeg only warns (in the user's language) and returns a partly grey page.
                 throw new IOException("JPEG has no end-of-image marker");
             }
-            return image;
+            return geometry.correct(image);
         } catch (LimitExceededException e) {
             throw e;
         } catch (IOException | RuntimeException e) {

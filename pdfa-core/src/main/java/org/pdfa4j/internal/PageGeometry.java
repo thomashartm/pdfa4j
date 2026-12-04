@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.pdfa4j.internal;
+
+import java.awt.Color;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+
+/**
+ * Resolution and orientation of one page, and the pixel changes that make it display correctly.
+ *
+ * <p>Image files are untrusted: damaged metadata gives 300 dpi and no rotation, never an error.
+ */
+final class PageGeometry {
+
+    private static final int DEFAULT_DPI = 300;
+    private static final int MIN_DPI = 100;
+    private static final int MAX_DPI = 1200;
+    private static final double MM_PER_INCH = 25.4;
+    private static final double CM_PER_INCH = 2.54;
+    private static final String TIFF_FORMAT = "javax_imageio_tiff_image_1.0";
+    private static final String STANDARD_FORMAT = "javax_imageio_1.0";
+
+    private static final PageGeometry NEUTRAL = new PageGeometry(1, Double.NaN, Double.NaN);
+
+    private final int orientation;
+    private final double xDpi;
+    private final double yDpi;
+
+    private PageGeometry(int orientation, double xDpi, double yDpi) {
+        this.orientation = orientation >= 1 && orientation <= 8 ? orientation : 1;
+        // If either axis makes no sense, the whole value is not to be trusted. NaN fails both comparisons.
+        boolean plausible = xDpi >= MIN_DPI && xDpi <= MAX_DPI && yDpi >= MIN_DPI && yDpi <= MAX_DPI;
+        this.xDpi = plausible ? xDpi : DEFAULT_DPI;
+        this.yDpi = plausible ? yDpi : DEFAULT_DPI;
+    }
+
+    /** Reads the geometry of one page. Call it before decoding: it moves the stream and puts it back. */
+    static PageGeometry read(ImageReader reader, int index, ImageInputStream in) {
+        try {
+            // The JDK's JPEG metadata parser fails on common photo layouts (EXIF before JFIF, no JFIF).
+            return reader.getFormatName().equalsIgnoreCase("jpeg") ? readJpeg(in) : readMetadata(reader, index);
+        } catch (IOException | RuntimeException e) {
+            return NEUTRAL;
+        }
+    }
+
+    /** The resolution of the corrected page: the higher of the two, as its pixels are square. */
+    int dpi() {
+        return (int) Math.round(Math.max(xDpi, yDpi));
+    }
+
+    /** Pixel count after {@link #correct}, for checking limits before any pixel memory exists. */
+    long correctedPixels(int width, int height) {
+        return (long) Math.min((double) scaled(width, xFactor()) * scaled(height, yFactor()), Long.MAX_VALUE);
+    }
+
+    /** Puts the image on white, makes its pixels square and turns it upright; keeps its colour model otherwise. */
+    BufferedImage correct(BufferedImage image) {
+        var source = image.getColorModel().hasAlpha() ? onWhite(image) : image;
+        int width = source.getWidth();
+        int height = source.getHeight();
+        int scaledWidth = scaled(width, xFactor());
+        int scaledHeight = scaled(height, yFactor());
+        if (orientation == 1 && scaledWidth == width && scaledHeight == height) {
+            return source;
+        }
+        boolean swapped = orientation >= 5;
+        int targetWidth = swapped ? scaledHeight : scaledWidth;
+        int targetHeight = swapped ? scaledWidth : scaledHeight;
+        var model = source.getColorModel();
+        var target = new BufferedImage(model, model.createCompatibleWritableRaster(targetWidth, targetHeight),
+                model.isAlphaPremultiplied(), null);
+        // Copies raw pixels (nearest neighbour), so 1-bit images stay 1-bit and no colour is invented.
+        var from = source.getRaster();
+        var to = target.getRaster();
+        Object pixel = null;
+        for (int y = 0; y < targetHeight; y++) {
+            for (int x = 0; x < targetWidth; x++) {
+                // Position in the scaled, not yet turned image; EXIF orientation values 1 to 8.
+                int u;
+                int v;
+                switch (orientation) {
+                    case 2 -> { u = scaledWidth - 1 - x; v = y; }
+                    case 3 -> { u = scaledWidth - 1 - x; v = scaledHeight - 1 - y; }
+                    case 4 -> { u = x; v = scaledHeight - 1 - y; }
+                    case 5 -> { u = y; v = x; }
+                    case 6 -> { u = y; v = scaledHeight - 1 - x; }
+                    case 7 -> { u = scaledWidth - 1 - y; v = scaledHeight - 1 - x; }
+                    case 8 -> { u = scaledWidth - 1 - y; v = x; }
+                    default -> { u = x; v = y; }
+                }
+                pixel = from.getDataElements((int) ((long) u * width / scaledWidth),
+                        (int) ((long) v * height / scaledHeight), pixel);
+                to.setDataElements(x, y, pixel);
+            }
+        }
+        return target;
+    }
+
+    private double xFactor() {
+        return Math.max(xDpi, yDpi) / xDpi;
+    }
+
+    private double yFactor() {
+        return Math.max(xDpi, yDpi) / yDpi;
+    }
+
+    private static int scaled(int pixels, double factor) {
+        return (int) Math.round(pixels * factor);
+    }
+
+    private static BufferedImage onWhite(BufferedImage image) {
+        var flat = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_RGB);
+        var g = flat.createGraphics();
+        try {
+            g.setColor(Color.WHITE);
+            g.fillRect(0, 0, flat.getWidth(), flat.getHeight());
+            g.drawImage(image, 0, 0, null);
+        } finally {
+            g.dispose();
+        }
+        return flat;
+    }
+
+    private static PageGeometry readMetadata(ImageReader reader, int index) throws IOException {
+        var metadata = reader.getImageMetadata(index);
+        if (metadata == null) {
+            return NEUTRAL;
+        }
+        double xDpi = Double.NaN;
+        double yDpi = Double.NaN;
+        var dimension = child(metadata.getAsTree(STANDARD_FORMAT), "Dimension");
+        if (dimension != null) {
+            xDpi = dpiFromPixelSize(child(dimension, "HorizontalPixelSize"));
+            yDpi = dpiFromPixelSize(child(dimension, "VerticalPixelSize"));
+        }
+        int orientation = 1;
+        if (Arrays.asList(metadata.getMetadataFormatNames()).contains(TIFF_FORMAT)) {
+            var fields = ((Element) metadata.getAsTree(TIFF_FORMAT)).getElementsByTagName("TIFFField");
+            for (int i = 0; i < fields.getLength(); i++) {
+                var field = (Element) fields.item(i);
+                if (field.getAttribute("number").equals("274") && field.getElementsByTagName("TIFFShort").getLength() > 0) {
+                    orientation = Integer.parseInt(
+                            ((Element) field.getElementsByTagName("TIFFShort").item(0)).getAttribute("value"));
+                }
+            }
+        }
+        return new PageGeometry(orientation, xDpi, yDpi);
+    }
+
+    private static Node child(Node parent, String name) {
+        for (var node = parent.getFirstChild(); node != null; node = node.getNextSibling()) {
+            if (node.getNodeName().equals(name)) {
+                return node;
+            }
+        }
+        return null;
+    }
+
+    private static double dpiFromPixelSize(Node size) {
+        if (size == null) {
+            return Double.NaN;
+        }
+        return MM_PER_INCH / Double.parseDouble(size.getAttributes().getNamedItem("value").getNodeValue());
+    }
+
+    private static PageGeometry readJpeg(ImageInputStream in) throws IOException {
+        long saved = in.getStreamPosition();
+        try {
+            in.seek(0);
+            return parseJpegHeader(in);
+        } finally {
+            in.seek(saved);
+        }
+    }
+
+    private static PageGeometry parseJpegHeader(ImageInputStream in) throws IOException {
+        if (in.readUnsignedShort() != 0xFFD8) {
+            return NEUTRAL;
+        }
+        Resolution jfif = null;
+        Exif exif = null;
+        boolean exifSeen = false;
+        // Every round consumes at least 4 bytes, so a file end stops it.
+        while (true) {
+            int marker = in.readUnsignedShort();
+            int code = marker & 0xFF;
+            if ((marker & 0xFF00) != 0xFF00 || code == 0xDA || code == 0xD9) {
+                break;
+            }
+            int length = in.readUnsignedShort() - 2;
+            if (length < 0) {
+                break;
+            }
+            if (code != 0xE0 && code != 0xE1) {
+                in.skipBytes(length);
+                continue;
+            }
+            var data = new byte[length];
+            in.readFully(data);
+            if (code == 0xE0 && jfif == null) {
+                jfif = parseJfif(data);
+            } else if (code == 0xE1 && !exifSeen && startsWith(data, "Exif\0\0")) {
+                exifSeen = true;
+                exif = parseExif(ByteBuffer.wrap(data, 6, data.length - 6).slice());
+            }
+        }
+        var resolution = jfif != null ? jfif : exif != null ? exif.resolution() : null;
+        return new PageGeometry(exif != null ? exif.orientation() : 1,
+                resolution != null ? resolution.x() : Double.NaN, resolution != null ? resolution.y() : Double.NaN);
+    }
+
+    private static boolean startsWith(byte[] data, String prefix) {
+        var bytes = prefix.getBytes(StandardCharsets.ISO_8859_1);
+        return data.length >= bytes.length && Arrays.equals(data, 0, bytes.length, bytes, 0, bytes.length);
+    }
+
+    private record Resolution(double x, double y) {}
+
+    private record Exif(int orientation, Resolution resolution) {}
+
+    // Null when the segment gives no resolution (units 0 is only an aspect ratio).
+    private static Resolution parseJfif(byte[] data) {
+        if (!startsWith(data, "JFIF\0") || data.length < 12 || data[7] < 1 || data[7] > 2) {
+            return null;
+        }
+        double unit = data[7] == 2 ? CM_PER_INCH : 1;
+        int x = (data[8] & 0xFF) << 8 | data[9] & 0xFF;
+        int y = (data[10] & 0xFF) << 8 | data[11] & 0xFF;
+        return new Resolution(x * unit, y * unit);
+    }
+
+    // Null for a damaged block; NaN resolution for a missing or unusable one.
+    private static Exif parseExif(ByteBuffer tiff) {
+        try {
+            if (tiff.limit() < 8) {
+                return null;
+            }
+            switch (tiff.get(0)) {
+                case 'M' -> tiff.order(ByteOrder.BIG_ENDIAN);
+                case 'I' -> tiff.order(ByteOrder.LITTLE_ENDIAN);
+                default -> {
+                    return null;
+                }
+            }
+            if (tiff.getShort(2) != 42) {
+                return null;
+            }
+            int ifd = tiff.getInt(4);
+            int count = tiff.getShort(ifd) & 0xFFFF;
+            int orientation = 1;
+            double x = Double.NaN;
+            double y = Double.NaN;
+            int unit = 2;
+            // Out-of-range offsets throw IndexOutOfBoundsException; at most 65535 entries are read.
+            for (int i = 0; i < count; i++) {
+                int entry = ifd + 2 + 12 * i;
+                int tag = tiff.getShort(entry) & 0xFFFF;
+                int type = tiff.getShort(entry + 2) & 0xFFFF;
+                if (tag == 274 && type == 3) {
+                    orientation = tiff.getShort(entry + 8) & 0xFFFF;
+                } else if (tag == 296 && type == 3) {
+                    unit = tiff.getShort(entry + 8) & 0xFFFF;
+                } else if ((tag == 282 || tag == 283) && type == 5) {
+                    int at = tiff.getInt(entry + 8);
+                    double value = (tiff.getInt(at) & 0xFFFFFFFFL) / (double) (tiff.getInt(at + 4) & 0xFFFFFFFFL);
+                    if (tag == 282) {
+                        x = value;
+                    } else {
+                        y = value;
+                    }
+                }
+            }
+            double scale = unit == 2 ? 1 : unit == 3 ? CM_PER_INCH : Double.NaN;
+            return new Exif(orientation, new Resolution(x * scale, y * scale));
+        } catch (IndexOutOfBoundsException e) {
+            return null;
+        }
+    }
+}
