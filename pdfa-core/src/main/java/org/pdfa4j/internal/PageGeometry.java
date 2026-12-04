@@ -2,7 +2,9 @@
 package org.pdfa4j.internal;
 
 import java.awt.Color;
+import java.awt.color.ColorSpace;
 import java.awt.image.BufferedImage;
+import java.awt.image.ComponentColorModel;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -133,6 +135,10 @@ final class PageGeometry {
     }
 
     private static BufferedImage onWhite(BufferedImage image) {
+        if (image.getColorModel() instanceof ComponentColorModel model
+                && model.getColorSpace().getType() == ColorSpace.TYPE_GRAY) {
+            return greyOnWhite(image, model);
+        }
         var flat = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_RGB);
         var g = flat.createGraphics();
         try {
@@ -141,6 +147,29 @@ final class PageGeometry {
             g.drawImage(image, 0, 0, null);
         } finally {
             g.dispose();
+        }
+        return flat;
+    }
+
+    /** Works on the raw samples: Java's drawImage brightens the mid-tones of grey with alpha. */
+    private static BufferedImage greyOnWhite(BufferedImage image, ComponentColorModel model) {
+        var flat = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_BYTE_GRAY);
+        var from = image.getRaster();
+        var to = flat.getRaster();
+        int width = image.getWidth();
+        double max = (1L << model.getComponentSize(0)) - 1;
+        boolean premultiplied = model.isAlphaPremultiplied();
+        var grey = new int[width];
+        var alpha = new int[width];
+        var out = new int[width];
+        for (int y = 0; y < image.getHeight(); y++) {
+            from.getSamples(0, y, width, 1, 0, grey);
+            from.getSamples(0, y, width, 1, 1, alpha);
+            for (int x = 0; x < width; x++) {
+                double covered = premultiplied ? grey[x] : grey[x] * alpha[x] / max;
+                out[x] = (int) Math.round((covered + (max - alpha[x])) * 255 / max);
+            }
+            to.setSamples(0, y, width, 1, 0, out);
         }
         return flat;
     }
