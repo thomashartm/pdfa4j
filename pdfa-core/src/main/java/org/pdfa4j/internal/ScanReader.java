@@ -134,10 +134,16 @@ public final class ScanReader {
                 // libjpeg only warns (in the user's language) and returns a partly grey page.
                 throw new IOException("JPEG has no end-of-image marker");
             }
-            return geometry.correct(image);
+            // Nested, so that no variable keeps an older copy of the page in memory.
+            return geometry.correct(toSrgb(image, reader, index));
         } catch (IOException | RuntimeException e) {
             throw unreadable(name, index, e);
         }
+    }
+
+    private static BufferedImage toSrgb(BufferedImage image, ImageReader reader, int index) throws IOException {
+        return reader.getFormatName().equals("png")
+                ? ColorManager.applyPngProfile(image, reader.getImageMetadata(index)) : ColorManager.toSrgb(image);
     }
 
     /** Refuses pages that need too much memory per pixel, and CMYK, which the JDK shows in wrong colours. */
