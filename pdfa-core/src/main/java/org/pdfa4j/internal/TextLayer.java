@@ -48,6 +48,10 @@ public final class TextLayer {
             float size = word.height() * scale;
             float natural;
             try {
+                // The font has glyphs for these, but they break PDF/A rules or extract as line breaks.
+                if (word.text().chars().anyMatch(c -> c == 0xFEFF || Character.isISOControl(c))) {
+                    throw new IllegalArgumentException("Character not allowed in the text layer");
+                }
                 // Encoding fails before anything is written, so the content stream stays valid.
                 natural = f.getStringWidth(word.text()) / 1000f * size;
             } catch (IllegalArgumentException e) {

@@ -185,12 +185,16 @@ class TextLayerTest {
                 new OcrWord("\uD83D\uDE00", 100, 500, 300, 60),
                 new OcrWord("x\uD83Dy", 100, 600, 300, 60),
                 new OcrWord("Mix\u8ACBed", 100, 700, 300, 60),
-                new OcrWord("Ende", 100, 800, 300, 60)));
+                new OcrWord("a\u0000b", 100, 900, 300, 60),
+                new OcrWord("a\uFEFFb", 100, 1000, 300, 60),
+                new OcrWord("a\rb", 100, 1100, 300, 60),
+                new OcrWord("Ende", 100, 1200, 300, 60)));
         assertTrue(result.validation().compliant(), result.validation().failedRules().toString());
         var text = text(result);
         assertTrue(text.contains("Total") && text.contains("Ende"), text);
         assertTrue(!text.contains("Mix") && !text.contains("Mixed"), text);
-        assertEquals(12, result.actions().size(), result.actions().toString());
+        int skippedPerPage = 9;
+        assertEquals(skippedPerPage * 2, result.actions().size(), result.actions().toString());
         assertTrue(result.actions().stream().anyMatch(a -> a.contains("page 1") && a.contains("\u8ACB\u6C42\u66F8")));
         assertTrue(result.actions().stream().anyMatch(a -> a.contains("page 2") && a.contains("Mix\u8ACBed")));
     }
