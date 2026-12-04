@@ -1,0 +1,11 @@
+pdfa4j
+Copyright 2026 thomashartm, olliejp
+
+This product uses Apache PDFBox (https://pdfbox.apache.org),
+developed at The Apache Software Foundation, licensed under the Apache License 2.0.
+
+This product includes the colour profile sRGB2014.icc,
+Copyright International Color Consortium, 2015.
+
+This product includes the font Noto Sans, licensed under the SIL Open Font License 1.1.
+The licence text is in OFL.txt, next to the font.
