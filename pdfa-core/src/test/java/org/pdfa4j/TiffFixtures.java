@@ -74,22 +74,33 @@ public final class TiffFixtures {
         return build(path, 7, true, tiles, null, jpeg);
     }
 
-    /** One strip of abbreviated JPEG data, with its tables in the JPEGTables tag. */
-    public static Path jpegTablesTiff(Path path, byte[] tables, byte[] strip) throws IOException {
-        return build(path, 7, false, 1, tables, strip);
+    /** Abbreviated JPEG data, one strip or several tiles, with its tables in the JPEGTables tag. */
+    public static Path jpegTablesTiff(Path path, int compression, byte[] tables, byte[]... parts) throws IOException {
+        return build(path, compression, parts.length > 1, parts.length, tables, parts);
     }
 
     /** Overwrites the value of a one-value entry of the first page, such as a byte count. */
     public static void setEntry(Path path, int tag, int value) throws IOException {
         var bytes = Files.readAllBytes(path);
         var buffer = wrap(bytes);
+        buffer.putInt(entry(buffer, tag) + 8, value);
+        Files.write(path, bytes);
+    }
+
+    /** Gives an entry of the first page the unknown tag 260, so readers no longer find it. */
+    public static void hideEntry(Path path, int tag) throws IOException {
+        var bytes = Files.readAllBytes(path);
+        var buffer = wrap(bytes);
+        buffer.putShort(entry(buffer, tag), (short) 260);
+        Files.write(path, bytes);
+    }
+
+    private static int entry(ByteBuffer buffer, int tag) {
         int ifd = buffer.getInt(4);
         for (int i = 0; i < buffer.getShort(ifd); i++) {
             int entry = ifd + 2 + 12 * i;
             if (buffer.getShort(entry) == tag) {
-                buffer.putInt(entry + 8, value);
-                Files.write(path, bytes);
-                return;
+                return entry;
             }
         }
         throw new IllegalArgumentException("no tag " + tag);

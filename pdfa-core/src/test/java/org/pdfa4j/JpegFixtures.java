@@ -84,6 +84,15 @@ public final class JpegFixtures {
         return encode(image, true);
     }
 
+    /** Offset of the frame header, which holds the image size. */
+    public static int frameHeader(byte[] jpeg) {
+        int i = 2;
+        while ((jpeg[i + 1] & 255) != 0xC0 && (jpeg[i + 1] & 255) != 0xC2) {
+            i += 2 + (((jpeg[i + 2] & 255) << 8) | (jpeg[i + 3] & 255));
+        }
+        return i;
+    }
+
     /** Splits a JPEG into a tables-only stream (SOI, DQT, EOI) and the same image without its DQT segments. */
     public static byte[][] splitTables(byte[] jpeg) {
         var tables = new ByteArrayOutputStream();

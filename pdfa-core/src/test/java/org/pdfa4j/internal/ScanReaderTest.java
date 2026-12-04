@@ -261,32 +261,91 @@ class ScanReaderTest {
         assertEquals(1, readAll(TiffFixtures.jpegTiff(dir.resolve("p6.tif"), 6, false, normal)).size());
         assertEquals(1, readAll(TiffFixtures.jpegTiff(dir.resolve("tiles.tif"), 7, true, normal, normal)).size());
         var split = JpegFixtures.splitTables(normal);
-        assertEquals(1, readAll(TiffFixtures.jpegTablesTiff(dir.resolve("tables.tif"), split[0], split[1])).size());
+        assertEquals(1, readAll(TiffFixtures.jpegTablesTiff(dir.resolve("tables.tif"), 7, split[0], split[1])).size());
     }
 
     @Test
     void refusesAJpegStripWithTablesAndTooManyScans() throws IOException {
         // Such a strip is decoded from memory, so only counting its scans can stop it.
         var split = JpegFixtures.splitTables(JpegFixtures.repeatLastScan(JpegFixtures.jpeg(true), 300));
-        var path = TiffFixtures.jpegTablesTiff(dir.resolve("tables-many.tif"), split[0], split[1]);
+        var path = TiffFixtures.jpegTablesTiff(dir.resolve("tables-many.tif"), 7, split[0], split[1]);
         assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
                 () -> reader.read(ImageSource.of(path), (image, dpi) -> { })));
     }
 
+    private void assertTooLarge(Path path) {
+        // The page has 200 x 200 pixels per strip or tile, the hidden JPEG 400 x 400.
+        var limited = new ScanReader(new Limits(500, 100_000, Limits.defaults().timeout()));
+        assertThrows(LimitExceededException.class,
+                () -> limited.read(ImageSource.of(path), (image, dpi) -> { }), path.toString());
+    }
+
     @Test
-    void doesNotDecodeTheSizeAJpegInsideATiffClaims() throws IOException {
-        // A strip that says it is 30000 x 30000 pixels must not cost more than the strip itself.
-        var jpeg = JpegFixtures.jpeg(false);
-        for (int i = 0; i < jpeg.length - 9; i++) {
-            if ((jpeg[i] & 255) == 0xFF && (jpeg[i + 1] & 255) == 0xC0) {
-                jpeg[i + 5] = (byte) (30_000 >> 8);
-                jpeg[i + 6] = (byte) 30_000;
-                jpeg[i + 7] = (byte) (30_000 >> 8);
-                jpeg[i + 8] = (byte) 30_000;
+    void refusesALargeJpegHiddenInASmallTiffPage() throws IOException {
+        var jpeg = JpegFixtures.flat(400);
+        var split = JpegFixtures.splitTables(jpeg);
+        for (int compression : new int[] {6, 7}) {
+            assertTooLarge(TiffFixtures.jpegTiff(dir.resolve("plain" + compression + ".tif"), compression, false, jpeg));
+            assertTooLarge(TiffFixtures.jpegTablesTiff(
+                    dir.resolve("tables" + compression + ".tif"), compression, split[0], split[1]));
+        }
+    }
+
+    @Test
+    void refusesALargeJpegWhoseFrameHeaderStartsInTheTables() throws IOException {
+        var jpeg = JpegFixtures.flat(400);
+        int header = JpegFixtures.frameHeader(jpeg);
+        for (int cut = header; cut <= header + 19; cut++) {
+            assertTooLarge(TiffFixtures.jpegTablesTiff(dir.resolve("cut" + cut + ".tif"), 7,
+                    Arrays.copyOf(jpeg, cut), Arrays.copyOfRange(jpeg, cut, jpeg.length)));
+        }
+    }
+
+    @Test
+    void refusesALargeJpegCompletedByLeftoversOfThePreviousTile() throws IOException {
+        // The JDK reuses one buffer for all tiles, so a short tile is followed by the end of the one before it.
+        var small = JpegFixtures.splitTables(JpegFixtures.flat(200));
+        var large = JpegFixtures.splitTables(JpegFixtures.flat(400))[1];
+        int header = JpegFixtures.frameHeader(large);
+        int comment = small[1].length;
+        var shifted = new byte[large.length + comment + 4];
+        shifted[0] = (byte) 0xFF;
+        shifted[1] = (byte) 0xD8;
+        shifted[2] = (byte) 0xFF;
+        shifted[3] = (byte) 0xFE;
+        shifted[4] = (byte) ((comment + 2) >> 8);
+        shifted[5] = (byte) (comment + 2);
+        System.arraycopy(large, 2, shifted, comment + 6, large.length - 2);
+        int start = header + comment + 4;
+        var first = shifted.clone();
+        System.arraycopy(small[1], 0, first, 0, small[1].length);
+        first[start] = 0;
+        assertTooLarge(TiffFixtures.jpegTablesTiff(dir.resolve("leftovers.tif"), 7, small[0],
+                first, Arrays.copyOf(shifted, start + 1)));
+    }
+
+    @Test
+    void refusesASmallPageWithOneHugeTile() throws IOException {
+        var path = TiffFixtures.jpegTiff(dir.resolve("tile.tif"), 7, true, JpegFixtures.jpeg(false));
+        TiffFixtures.setEntry(path, 322, 400);
+        TiffFixtures.setEntry(path, 323, 400);
+        assertTooLarge(path);
+    }
+
+    @Test
+    void readsAnUncompressedTiffWithoutCompressionTag() throws IOException {
+        var image = new BufferedImage(200, 200, BufferedImage.TYPE_BYTE_GRAY);
+        for (int x = 0; x < 200; x++) {
+            for (int y = 0; y < 200; y++) {
+                image.getRaster().setSample(x, y, 0, x % 2 == 0 ? 0xFF : 0xDA);
             }
         }
-        var path = TiffFixtures.jpegTiff(dir.resolve("claims.tif"), 7, false, jpeg);
-        assertEquals(1, assertTimeoutPreemptively(Duration.ofSeconds(30), () -> readAll(path)).size());
+        var path = dir.resolve("untagged.tif");
+        ImageIO.write(image, "tiff", path.toFile());
+        TiffFixtures.hideEntry(path, 259);
+        var page = readAll(path).get(0);
+        assertEquals(0xFF, page.getRaster().getSample(0, 0, 0));
+        assertEquals(0xDA, page.getRaster().getSample(1, 0, 0));
     }
 
     @Test

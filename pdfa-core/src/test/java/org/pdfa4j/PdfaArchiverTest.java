@@ -158,7 +158,7 @@ class PdfaArchiverTest {
     @Test
     void timeoutStopsAStripWithJpegTables() throws Exception {
         var split = JpegFixtures.splitTables(JpegFixtures.repeatLastScan(JpegFixtures.flat(4000), 3000));
-        assertStopsQuickly(TiffFixtures.jpegTablesTiff(dir.resolve("tables.tif"), split[0], split[1]));
+        assertStopsQuickly(TiffFixtures.jpegTablesTiff(dir.resolve("tables.tif"), 7, split[0], split[1]));
     }
 
     private void assertStopsQuickly(Path path) {

@@ -61,8 +61,10 @@ public final class ScanReader {
                 boolean multiPage = reader.getFormatName().toLowerCase(Locale.ROOT).startsWith("tif");
                 for (int i = 0; (i == 0 || multiPage) && hasPage(reader, i, name); i++) {
                     var geometry = PageGeometry.read(reader, i, in);
-                    in.countScans = multiPage && usesJpeg(reader, i);
-                    consumer.accept(decode(reader, i, name, in, geometry), geometry.dpi());
+                    in.checkJpeg = multiPage && usesJpeg(reader, i);
+                    var image = decode(reader, i, name, in, geometry);
+                    in.checkJpeg = false;
+                    consumer.accept(image, geometry.dpi());
                 }
             } finally {
                 reader.dispose();
@@ -74,11 +76,11 @@ public final class ScanReader {
         try {
             var compression = TIFFDirectory.createFromMetadata(reader.getImageMetadata(index))
                     .getTIFFField(BaselineTIFFTagSet.TAG_COMPRESSION);
-            return compression == null || compression.getAsLong(0) == 6 || compression.getAsLong(0) == 7;
+            return compression != null && (compression.getAsLong(0) == 6 || compression.getAsLong(0) == 7);
         } catch (LimitExceededException e) {
             throw e;
         } catch (IOException | RuntimeException e) {
-            return true; // unknown: the safe side is to count
+            return true; // unknown: the safe side is to check
         }
     }
 
@@ -102,6 +104,10 @@ public final class ScanReader {
         try {
             // Header check first: a hostile file must not make us allocate the pixels.
             long pixels = geometry.correctedPixels(reader.getWidth(index), reader.getHeight(index));
+            if (reader.isImageTiled(index)) {
+                // A tile may be larger than its page, and the JDK allocates all of it.
+                pixels = Math.max(pixels, (long) reader.getTileWidth(index) * reader.getTileHeight(index));
+            }
             if (pixels > limits.maxPixelsPerPage()) {
                 throw new LimitExceededException(
                         name + " page " + (index + 1) + " has " + pixels + " pixels, limit is " + limits.maxPixelsPerPage());
@@ -138,14 +144,16 @@ public final class ScanReader {
     }
 
     /**
-     * Checks the deadline on every read. A JPEG strip of a TIFF with JPEGTables is copied into memory and decoded
-     * from there, so the deadline cannot stop its scans; for those pages the stream counts them as it passes them.
+     * Checks the deadline on every read. A JPEG inside a TIFF can be larger than its page, and with JPEGTables it is
+     * decoded from memory, where the deadline cannot stop its scans; for those pages the stream checks both.
      */
     private final class DeadlineStream extends FileImageInputStream {
         private final String name;
-        boolean countScans;
+        boolean checkJpeg;
         private int scans;
-        private int previous;
+        // The last 10 bytes, which is the length of a frame header up to its component count.
+        private long marker;
+        private long fields;
 
         DeadlineStream(File file, String name) throws IOException {
             super(file);
@@ -155,7 +163,6 @@ public final class ScanReader {
         @Override
         public void seek(long pos) throws IOException {
             scans = 0;
-            previous = 0;
             super.seek(pos);
         }
 
@@ -163,8 +170,8 @@ public final class ScanReader {
         public int read() throws IOException {
             deadline.run();
             int b = super.read();
-            if (b >= 0 && countScans) {
-                count(b);
+            if (b >= 0 && checkJpeg) {
+                check(b);
             }
             return b;
         }
@@ -173,18 +180,41 @@ public final class ScanReader {
         public int read(byte[] b, int off, int len) throws IOException {
             deadline.run();
             int n = super.read(b, off, Math.min(len, MAX_READ));
-            for (int i = 0; countScans && i < n; i++) {
-                count(b[off + i] & 255);
+            for (int i = 0; checkJpeg && i < n; i++) {
+                check(b[off + i] & 255);
             }
             return n;
         }
 
-        // Entropy-coded data never holds FF DA: a stray FF is always followed by 00.
-        private void count(int b) {
-            if (previous == 0xFF && b == 0xDA && ++scans > MAX_SCANS) {
+        /**
+         * The TIFF reader joins tables and strip in this array and decodes all of it, leftovers of the previous strip
+         * included. Only the whole array shows a header that is split between those parts.
+         */
+        @Override
+        public void readFully(byte[] b, int off, int len) throws IOException {
+            super.readFully(b, off, len);
+            scans = 0;
+            for (int i = 0; checkJpeg && i < b.length; i++) {
+                check(b[i] & 255);
+            }
+        }
+
+        // Entropy-coded data never holds these markers: a stray FF is always followed by 00.
+        private void check(int b) {
+            marker = (marker << 8 | fields >>> 56) & 0xFFFF;
+            fields = fields << 8 | b;
+            if ((fields & 0xFFFF) == 0xFFDA && ++scans > MAX_SCANS) {
                 throw new LimitExceededException(name + " has more than " + MAX_SCANS + " JPEG scans in one strip");
             }
-            previous = b;
+            // FF C0 to FF CF, then length (2 bytes), precision (1), height (2), width (2), component count (1).
+            // The decoder refuses any other length or precision, so random bytes rarely pass as a header.
+            if ((marker & 0xFFF0) == 0xFFC0 && fields >>> 48 == 8 + 3 * (fields & 255) && (fields >>> 40 & 255) == 8) {
+                long pixels = (fields >>> 24 & 0xFFFF) * (fields >>> 8 & 0xFFFF);
+                if (pixels > limits.maxPixelsPerPage()) {
+                    throw new LimitExceededException(name + " holds a JPEG with " + pixels + " pixels, limit is "
+                            + limits.maxPixelsPerPage());
+                }
+            }
         }
     }
 }
