@@ -12,6 +12,10 @@
   <artifactId>pdfa-validation-verapdf</artifactId>
   <name>pdfa-validation-verapdf</name>
 
+  <properties>
+    <automatic.module.name>org.pdfa4j.verapdf</automatic.module.name>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>org.pdfa4j</groupId>
@@ -21,26 +25,5 @@
       <groupId>org.verapdf</groupId>
       <artifactId>validation-model</artifactId>
     </dependency>
-    <dependency>
-      <groupId>org.junit.jupiter</groupId>
-      <artifactId>junit-jupiter</artifactId>
-      <scope>test</scope>
-    </dependency>
   </dependencies>
-
-  <build>
-    <plugins>
-      <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-jar-plugin</artifactId>
-        <configuration>
-          <archive>
-            <manifestEntries>
-              <Automatic-Module-Name>org.pdfa4j.verapdf</Automatic-Module-Name>
-            </manifestEntries>
-          </archive>
-        </configuration>
-      </plugin>
-    </plugins>
-  </build>
 </project>
