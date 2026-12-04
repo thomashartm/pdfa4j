@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.List;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
+import org.pdfa4j.LimitExceededException;
 import org.w3c.dom.Node;
 
 /**
@@ -59,6 +60,8 @@ final class PageGeometry {
         try {
             // The JDK's JPEG metadata parser fails on common photo layouts (EXIF before JFIF, no JFIF).
             return reader.getFormatName().equalsIgnoreCase("jpeg") ? readJpeg(in) : readMetadata(reader, index);
+        } catch (LimitExceededException e) {
+            throw e;
         } catch (IOException | RuntimeException e) {
             return NEUTRAL;
         }

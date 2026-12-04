@@ -66,8 +66,39 @@ public final class TiffFixtures {
      * one tile per JPEG (or a single strip); compression 6 (old style) takes one JPEG, found through tag 513.
      */
     public static Path jpegTiff(Path path, int compression, boolean tiled, byte[]... jpegs) throws IOException {
-        var out = ByteBuffer.allocate(64 + 2 * Arrays.stream(jpegs).mapToInt(j -> j.length + 1).sum() + 16 * jpegs.length)
-                .order(ByteOrder.LITTLE_ENDIAN);
+        return build(path, compression, tiled, jpegs.length, null, jpegs);
+    }
+
+    /** Tiles that all point to the same JPEG data. */
+    public static Path sharedJpegTiff(Path path, byte[] jpeg, int tiles) throws IOException {
+        return build(path, 7, true, tiles, null, jpeg);
+    }
+
+    /** One strip of abbreviated JPEG data, with its tables in the JPEGTables tag. */
+    public static Path jpegTablesTiff(Path path, byte[] tables, byte[] strip) throws IOException {
+        return build(path, 7, false, 1, tables, strip);
+    }
+
+    /** Overwrites the value of a one-value entry of the first page, such as a byte count. */
+    public static void setEntry(Path path, int tag, int value) throws IOException {
+        var bytes = Files.readAllBytes(path);
+        var buffer = wrap(bytes);
+        int ifd = buffer.getInt(4);
+        for (int i = 0; i < buffer.getShort(ifd); i++) {
+            int entry = ifd + 2 + 12 * i;
+            if (buffer.getShort(entry) == tag) {
+                buffer.putInt(entry + 8, value);
+                Files.write(path, bytes);
+                return;
+            }
+        }
+        throw new IllegalArgumentException("no tag " + tag);
+    }
+
+    private static Path build(Path path, int compression, boolean tiled, int tiles, byte[] tables, byte[]... jpegs)
+            throws IOException {
+        long size = Arrays.stream(jpegs).mapToLong(j -> j.length + 1).sum() + (tables == null ? 0 : tables.length);
+        var out = ByteBuffer.allocate((int) size + 512 + 8 * tiles).order(ByteOrder.LITTLE_ENDIAN);
         out.put((byte) 'I').put((byte) 'I').putShort((short) 42).putInt(0);
         int[] offsets = new int[jpegs.length];
         for (int i = 0; i < jpegs.length; i++) {
@@ -77,29 +108,35 @@ public final class TiffFixtures {
                 out.put((byte) 0);
             }
         }
+        int tablesOffset = out.position();
+        if (tables != null) {
+            out.put(tables);
+            if (out.position() % 2 == 1) {
+                out.put((byte) 0);
+            }
+        }
         int bitsOffset = out.position();
         out.putShort((short) 8).putShort((short) 8).putShort((short) 8);
         int arraysOffset = out.position();
-        for (int offset : offsets) {
-            out.putInt(offset);
+        for (int i = 0; i < tiles; i++) {
+            out.putInt(offsets[Math.min(i, jpegs.length - 1)]);
         }
-        for (var jpeg : jpegs) {
-            out.putInt(jpeg.length);
+        for (int i = 0; i < tiles; i++) {
+            out.putInt(jpegs[Math.min(i, jpegs.length - 1)].length);
         }
-        // tag, type (3 = SHORT, 4 = LONG), count, value; a value that does not fit in the entry is an offset
+        // tag, type (3 = SHORT, 4 = LONG, 7 = UNDEFINED), count, value; a value that does not fit is an offset
         var entries = new ArrayList<int[]>();
-        entries.add(new int[] {256, 3, 1, 200 * jpegs.length});
+        entries.add(new int[] {256, 3, 1, 200 * tiles});
         entries.add(new int[] {257, 3, 1, 200});
         entries.add(new int[] {258, 3, 3, bitsOffset});
         entries.add(new int[] {259, 3, 1, compression});
         entries.add(new int[] {262, 3, 1, 6});
         entries.add(new int[] {277, 3, 1, 3});
-        int n = jpegs.length;
         if (tiled) {
             entries.add(new int[] {322, 3, 1, 200});
             entries.add(new int[] {323, 3, 1, 200});
-            entries.add(new int[] {324, 4, n, n == 1 ? offsets[0] : arraysOffset});
-            entries.add(new int[] {325, 4, n, n == 1 ? jpegs[0].length : arraysOffset + 4 * n});
+            entries.add(new int[] {324, 4, tiles, tiles == 1 ? offsets[0] : arraysOffset});
+            entries.add(new int[] {325, 4, tiles, tiles == 1 ? jpegs[0].length : arraysOffset + 4 * tiles});
         } else {
             entries.add(new int[] {273, 4, 1, offsets[0]});
             entries.add(new int[] {278, 3, 1, 200});
@@ -108,6 +145,9 @@ public final class TiffFixtures {
         if (compression == 6) {
             entries.add(new int[] {513, 4, 1, offsets[0]});
             entries.add(new int[] {514, 4, 1, jpegs[0].length});
+        }
+        if (tables != null) {
+            entries.add(new int[] {347, 7, tables.length, tablesOffset});
         }
         entries.sort((a, b) -> Integer.compare(a[0], b[0]));
         int ifd = out.position();

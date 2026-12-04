@@ -225,18 +225,6 @@ class ScanReaderTest {
     }
 
     @Test
-    void refusesJpegWhoseScansStartAfterAnEmptyImage() throws IOException {
-        var many = JpegFixtures.repeatLastScan(JpegFixtures.jpeg(true), 150);
-        var tablesOnly = new ByteArrayOutputStream();
-        tablesOnly.write(new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xFE, 0, 4, 'h', 'i', (byte) 0xFF,
-            (byte) 0xD9});
-        tablesOnly.write(many);
-        var path = Files.write(dir.resolve("empty-first.jpg"), tablesOnly.toByteArray());
-        assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
-                () -> reader.read(ImageSource.of(path), (image, dpi) -> { })));
-    }
-
-    @Test
     void ignoresWhatFollowsTheFirstImage() throws IOException {
         var first = JpegFixtures.jpeg(true);
         var behind = JpegFixtures.repeatLastScan(JpegFixtures.jpeg(true), 150);
@@ -272,19 +260,17 @@ class ScanReaderTest {
         assertEquals(1, readAll(TiffFixtures.jpegTiff(dir.resolve("p7.tif"), 7, false, normal)).size());
         assertEquals(1, readAll(TiffFixtures.jpegTiff(dir.resolve("p6.tif"), 6, false, normal)).size());
         assertEquals(1, readAll(TiffFixtures.jpegTiff(dir.resolve("tiles.tif"), 7, true, normal, normal)).size());
+        var split = JpegFixtures.splitTables(normal);
+        assertEquals(1, readAll(TiffFixtures.jpegTablesTiff(dir.resolve("tables.tif"), split[0], split[1])).size());
     }
 
     @Test
-    void refusesJpegWithTooManyScansInsideATiff() throws IOException {
-        var normal = JpegFixtures.jpeg(true);
-        var many = JpegFixtures.repeatLastScan(normal, 300);
-        var files = List.of(TiffFixtures.jpegTiff(dir.resolve("s7.tif"), 7, false, many),
-                TiffFixtures.jpegTiff(dir.resolve("s6.tif"), 6, false, many),
-                TiffFixtures.jpegTiff(dir.resolve("t7.tif"), 7, true, normal, many));
-        for (var path : files) {
-            assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
-                    () -> reader.read(ImageSource.of(path), (image, dpi) -> { }), path.toString()));
-        }
+    void refusesAJpegStripWithTablesAndTooManyScans() throws IOException {
+        // Such a strip is decoded from memory, so only counting its scans can stop it.
+        var split = JpegFixtures.splitTables(JpegFixtures.repeatLastScan(JpegFixtures.jpeg(true), 300));
+        var path = TiffFixtures.jpegTablesTiff(dir.resolve("tables-many.tif"), split[0], split[1]);
+        assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
+                () -> reader.read(ImageSource.of(path), (image, dpi) -> { })));
     }
 
     @Test
@@ -334,37 +320,6 @@ class ScanReaderTest {
     void readsLittleEndianTiff() throws IOException {
         var pages = readAll(tiff("le.tif", ByteOrder.LITTLE_ENDIAN, 20, 30, 40));
         assertEquals(List.of(20, 30, 40), pages.stream().map(BufferedImage::getWidth).toList());
-    }
-
-    @Test
-    void refusesJpegWithTooManyScans() throws IOException {
-        var bytes = JpegFixtures.repeatLastScan(JpegFixtures.jpeg(true), 150);
-        var path = Files.write(dir.resolve("many-scans.jpg"), bytes);
-        var decoded = new ArrayList<Integer>();
-        var e = assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
-                () -> reader.read(ImageSource.of(path), (image, dpi) -> decoded.add(1))));
-        assertTrue(e.getMessage().contains("many-scans.jpg"), e.getMessage());
-        assertEquals(0, decoded.size());
-        assertEquals(1, readAll(Files.write(dir.resolve("few-scans.jpg"), JpegFixtures.repeatLastScan(JpegFixtures.jpeg(true), 50))).size());
-    }
-
-    @Test
-    void doesNotCountScanMarkersInsideAnAppSegment() throws IOException {
-        var bytes = JpegFixtures.jpeg(true);
-        var segment = new byte[65_533];
-        for (int i = 2; i + 1 < segment.length; i += 2) {
-            segment[i] = (byte) 0xFF;
-            segment[i + 1] = (byte) 0xDA;
-        }
-        segment[0] = (byte) (segment.length >> 8);
-        segment[1] = (byte) segment.length;
-        var out = new ByteArrayOutputStream();
-        out.write(bytes, 0, 2);
-        out.write(0xFF);
-        out.write(0xE1);
-        out.write(segment);
-        out.write(bytes, 2, bytes.length - 2);
-        assertEquals(1, readAll(Files.write(dir.resolve("thumb.jpg"), out.toByteArray())).size());
     }
 
     @Test

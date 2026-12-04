@@ -23,6 +23,10 @@ public final class JpegFixtures {
                 image.setRGB(x, y, random.nextInt());
             }
         }
+        return encode(image, progressive);
+    }
+
+    private static byte[] encode(BufferedImage image, boolean progressive) throws IOException {
         var writer = ImageIO.getImageWritersByFormatName("jpeg").next();
         var param = writer.getDefaultWriteParam();
         if (progressive) {
@@ -68,5 +72,39 @@ public final class JpegFixtures {
         }
         out.write(jpeg, end, 2);
         return out.toByteArray();
+    }
+
+    /** A progressive size x size image of one colour: tiny to store, slow to decode scan by scan. */
+    public static byte[] flat(int size) throws IOException {
+        var image = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
+        var g = image.createGraphics();
+        g.setColor(new java.awt.Color(120, 130, 140));
+        g.fillRect(0, 0, size, size);
+        g.dispose();
+        return encode(image, true);
+    }
+
+    /** Splits a JPEG into a tables-only stream (SOI, DQT, EOI) and the same image without its DQT segments. */
+    public static byte[][] splitTables(byte[] jpeg) {
+        var tables = new ByteArrayOutputStream();
+        var rest = new ByteArrayOutputStream();
+        tables.write(0xFF);
+        tables.write(0xD8);
+        rest.write(jpeg, 0, 2);
+        int i = 2;
+        int marker = 0;
+        while (marker != 0xDA) { // the scan and everything behind it stays
+            marker = jpeg[i + 1] & 255;
+            int length = 2 + (((jpeg[i + 2] & 255) << 8) | (jpeg[i + 3] & 255));
+            if (marker == 0xDA) {
+                rest.write(jpeg, i, jpeg.length - i);
+            } else {
+                (marker == 0xDB ? tables : rest).write(jpeg, i, length);
+                i += length;
+            }
+        }
+        tables.write(0xFF);
+        tables.write(0xD9);
+        return new byte[][] {tables.toByteArray(), rest.toByteArray()};
     }
 }

@@ -123,15 +123,47 @@ class PdfaArchiverTest {
                 () -> archiveWith(limits(Integer.MAX_VALUE, Duration.ofMillis(200)), path)));
     }
 
+    /** Decoding each of these takes ten seconds or more without a deadline; a 300 ms timeout must stop it long before that. */
     @Test
-    void refusesJpegWithTooManyScansEvenInsideATiff() throws Exception {
-        var many = JpegFixtures.repeatLastScan(JpegFixtures.jpeg(true), 300);
-        var jpeg = Files.write(dir.resolve("many.jpg"), many);
-        var tiff = TiffFixtures.jpegTiff(dir.resolve("many.tif"), 7, false, many);
-        for (var path : List.of(jpeg, tiff)) {
-            assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
-                    () -> archive(path), path.toString()));
-        }
+    void timeoutStopsAJpegWithThousandsOfScans() throws Exception {
+        var many = JpegFixtures.repeatLastScan(JpegFixtures.flat(4000), 300);
+        assertStopsQuickly(Files.write(dir.resolve("many.jpg"), many));
+    }
+
+    @Test
+    void timeoutStopsThemBehindAnEmptyFirstImage() throws Exception {
+        var many = JpegFixtures.repeatLastScan(JpegFixtures.flat(4000), 300);
+        var out = new ByteArrayOutputStream();
+        out.write(new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xD9});
+        out.write(many);
+        assertStopsQuickly(Files.write(dir.resolve("empty-first.jpg"), out.toByteArray()));
+    }
+
+    @Test
+    void timeoutStopsAJpegInsideATiffWhoseByteCountIsTooSmall() throws Exception {
+        var many = JpegFixtures.repeatLastScan(JpegFixtures.flat(4000), 3000);
+        var new7 = TiffFixtures.jpegTiff(dir.resolve("new.tif"), 7, false, many);
+        TiffFixtures.setEntry(new7, 279, 100);
+        var old6 = TiffFixtures.jpegTiff(dir.resolve("old.tif"), 6, false, many);
+        TiffFixtures.setEntry(old6, 514, 100);
+        assertStopsQuickly(new7);
+        assertStopsQuickly(old6);
+    }
+
+    @Test
+    void timeoutStopsManyTilesThatShareOneLargeJpeg() throws Exception {
+        assertStopsQuickly(TiffFixtures.sharedJpegTiff(dir.resolve("shared.tif"), JpegFixtures.flat(4000), 300));
+    }
+
+    @Test
+    void timeoutStopsAStripWithJpegTables() throws Exception {
+        var split = JpegFixtures.splitTables(JpegFixtures.repeatLastScan(JpegFixtures.flat(4000), 3000));
+        assertStopsQuickly(TiffFixtures.jpegTablesTiff(dir.resolve("tables.tif"), split[0], split[1]));
+    }
+
+    private void assertStopsQuickly(Path path) {
+        assertTimeoutPreemptively(Duration.ofSeconds(4), () -> assertThrows(LimitExceededException.class,
+                () -> archiveWith(limits(10, Duration.ofMillis(300)), path), path.toString()));
     }
 
     private static Limits limits(int maxPages, Duration timeout) {

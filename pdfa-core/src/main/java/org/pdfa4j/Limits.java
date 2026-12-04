@@ -6,8 +6,8 @@ import java.time.Duration;
 import java.util.Objects;
 
 /**
- * Limits for one archive call. The timeout is checked between pages and before validation, so a single page or the
- * validator can run past it.
+ * Limits for one archive call. The timeout stops reading a page, including a page that is still being decoded, and
+ * is checked between pages and before validation. It does not stop the writing of one page or the validator.
  */
 public record Limits(int maxPages, long maxPixelsPerPage, Duration timeout) {
 

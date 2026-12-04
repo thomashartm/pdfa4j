@@ -45,11 +45,11 @@ public final class PdfaArchiver {
 
     public ArchiveResult archive(ArchiveRequest request) throws IOException {
         Objects.requireNonNull(request, "request");
-        var reader = new ScanReader(limits);
         long start = System.nanoTime();
         // A timeout beyond 292 years saturates, which means "never".
         long allowed = limits.timeout().isNegative() ? 0
                 : limits.timeout().compareTo(MAX_TIMEOUT) > 0 ? Long.MAX_VALUE : limits.timeout().toNanos();
+        var reader = new ScanReader(limits, () -> checkTime(start, allowed));
         var pages = new int[1];
         byte[] pdf;
         try (var document = new PDDocument(IOUtils.createTempFileOnlyStreamCache())) {
