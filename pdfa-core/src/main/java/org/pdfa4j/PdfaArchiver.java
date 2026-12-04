@@ -3,8 +3,8 @@
 package org.pdfa4j;
 
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
@@ -52,8 +52,8 @@ public final class PdfaArchiver {
         // A timeout beyond 292 years saturates, which means "never".
         long allowed = limits.timeout().isNegative() ? 0
                 : limits.timeout().compareTo(MAX_TIMEOUT) > 0 ? Long.MAX_VALUE : limits.timeout().toNanos();
-        var reader = new ScanReader(limits, () -> checkTime(start, allowed));
         var pages = new int[1];
+        var reader = new ScanReader(limits, () -> checkTime(start, allowed));
         byte[] pdf;
         List<String> actions;
         try (var document = new PDDocument(IOUtils.createTempFileOnlyStreamCache())) {
@@ -75,10 +75,7 @@ public final class PdfaArchiver {
             MetadataWriter.write(document, request.metadata(), conformance, Instant.now());
             ColorManager.addOutputIntent(document);
             setFileId(document);
-            var out = new ByteArrayOutputStream();
-            document.save(out);
-            // shortcut: output PDF is held in memory, switch to a temp file when outputs exceed heap
-            pdf = out.toByteArray();
+            pdf = save(document);
             actions = textLayer.actions();
         }
         checkTime(start, allowed);
@@ -92,6 +89,18 @@ public final class PdfaArchiver {
     private void checkTime(long start, long allowed) {
         if (System.nanoTime() - start >= allowed) {
             throw new LimitExceededException("Took longer than " + limits.timeout());
+        }
+    }
+
+    /** Saves through a temp file: a growing buffer would hold the PDF twice. */
+    static byte[] save(PDDocument document) throws IOException {
+        var file = Files.createTempFile("pdfa4j", ".pdf");
+        try {
+            document.save(file.toFile());
+            // shortcut: the PDF is held in memory once, return a file when outputs exceed the heap or 2 GB
+            return Files.readAllBytes(file);
+        } finally {
+            Files.delete(file); // scans hold personal data
         }
     }
 

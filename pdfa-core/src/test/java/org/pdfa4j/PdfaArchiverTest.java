@@ -30,6 +30,8 @@ import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import javax.imageio.ImageIO;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSArray;
@@ -200,6 +202,24 @@ class PdfaArchiverTest {
         assertEquals(ValidationReport.Status.NOT_CHECKED, result.validation().status());
         assertEquals(List.of(), result.actions());
         assertThrows(UnsupportedOperationException.class, () -> result.actions().add("x"));
+    }
+
+    @Test
+    void leavesNoTempFileBehind() throws Exception {
+        var path = png("a.png", new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB));
+        var before = tempFiles();
+        archive(path);
+        assertEquals(before, tempFiles());
+        var closed = new PDDocument();
+        closed.close();
+        assertThrows(IOException.class, () -> PdfaArchiver.save(closed));
+        assertEquals(before, tempFiles());
+    }
+
+    private static Set<Path> tempFiles() throws IOException {
+        try (var files = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
+            return files.filter(f -> f.getFileName().toString().startsWith("pdfa4j")).collect(Collectors.toSet());
+        }
     }
 
     @Test
