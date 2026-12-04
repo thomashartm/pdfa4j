@@ -12,7 +12,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,10 +23,10 @@ import java.util.Random;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageWriteParam;
-import javax.imageio.metadata.IIOMetadataNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pdfa4j.ImageSource;
+import org.pdfa4j.TiffFixtures;
 import org.pdfa4j.LimitExceededException;
 import org.pdfa4j.Limits;
 import org.pdfa4j.UnsupportedInputException;
@@ -44,28 +43,7 @@ class ScanReaderTest {
     }
 
     private Path tiff(String name, ByteOrder order, int... widths) throws IOException {
-        var path = dir.resolve(name);
-        var writer = ImageIO.getImageWritersByFormatName("tiff").next();
-        try (var out = ImageIO.createImageOutputStream(path.toFile())) {
-            writer.setOutput(out);
-            var streamMetadata = writer.getDefaultStreamMetadata(null);
-            var root = new IIOMetadataNode(streamMetadata.getNativeMetadataFormatName());
-            var byteOrder = new IIOMetadataNode("ByteOrder");
-            byteOrder.setAttribute("value", order.toString());
-            root.appendChild(byteOrder);
-            streamMetadata.setFromTree(streamMetadata.getNativeMetadataFormatName(), root);
-            for (int i = 0; i < widths.length; i++) {
-                var image = new IIOImage(new BufferedImage(widths[i], 50, BufferedImage.TYPE_INT_RGB), null, null);
-                if (i == 0) {
-                    writer.prepareWriteSequence(streamMetadata);
-                }
-                writer.writeToSequence(image, null);
-            }
-            writer.endWriteSequence();
-        } finally {
-            writer.dispose();
-        }
-        return path;
+        return TiffFixtures.write(dir.resolve(name), order, widths);
     }
 
     private List<BufferedImage> readAll(Path path) throws IOException {
@@ -146,23 +124,10 @@ class ScanReaderTest {
                 () -> reader.read(ImageSource.of(path), (image, dpi) -> { throw unchecked; })));
     }
 
-    private static ByteBuffer wrap(byte[] tiff) {
-        return ByteBuffer.wrap(tiff).order(tiff[0] == 'I' ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN);
-    }
-
-    // Offset of the next-IFD pointer of the first page of a TIFF.
-    private static int firstNextPointer(ByteBuffer tiff) {
-        int ifd = tiff.getInt(4);
-        return ifd + 2 + 12 * tiff.getShort(ifd);
-    }
-
     @Test
     void doesNotWalkAnEndlessTiffUpFront() throws IOException {
         var path = tiff("loop.tif", 20);
-        var bytes = Files.readAllBytes(path);
-        var buffer = wrap(bytes);
-        buffer.putInt(firstNextPointer(buffer), buffer.getInt(4));
-        Files.write(path, bytes);
+        TiffFixtures.loop(path);
         var failure = new IOException("enough");
         var pages = new ArrayList<Integer>();
         var thrown = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(IOException.class,
@@ -180,7 +145,7 @@ class ScanReaderTest {
     void tiffCutBeforeALaterPageHeaderIsNotTheEndOfTheFile() throws IOException {
         var path = tiff("cut.tif", 20, 30, 40);
         var bytes = Files.readAllBytes(path);
-        var secondIfd = wrap(bytes).getInt(firstNextPointer(wrap(bytes)));
+        var secondIfd = TiffFixtures.wrap(bytes).getInt(TiffFixtures.firstNextPointer(TiffFixtures.wrap(bytes)));
         Files.write(path, Arrays.copyOf(bytes, secondIfd));
         var pages = new ArrayList<Integer>();
         var e = assertThrows(UnsupportedInputException.class,
@@ -270,7 +235,7 @@ class ScanReaderTest {
             for (int zeroed : new int[] {1, 2, 3}) {
                 var path = tiff("zero-" + order + zeroed + ".tif", order, 20, 30, 40);
                 var bytes = Files.readAllBytes(path);
-                var buffer = wrap(bytes);
+                var buffer = TiffFixtures.wrap(bytes);
                 int ifd = buffer.getInt(4);
                 for (int i = 0; i < Math.min(zeroed, 2); i++) {
                     ifd = buffer.getInt(ifd + 2 + 12 * buffer.getShort(ifd));

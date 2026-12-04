@@ -5,6 +5,8 @@ package org.pdfa4j;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.Color;
@@ -17,7 +19,12 @@ import java.awt.Transparency;
 import java.awt.image.IndexColorModel;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteOrder;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.time.temporal.ChronoUnit;
+import java.util.HexFormat;
 import java.util.List;
 import javax.imageio.ImageIO;
 import org.apache.pdfbox.Loader;
@@ -43,6 +50,77 @@ class PdfaArchiverTest {
     @Test
     void rejectsRequestWithoutPages() {
         assertThrows(IllegalStateException.class, () -> ArchiveRequest.builder().build());
+    }
+
+    @Test
+    void nonCompliantOutputIsNeverReturned() throws Exception {
+        var report = new ValidationReport(ValidationReport.Status.NON_COMPLIANT, Conformance.PDFA_3U, List.of("6.1-1"));
+        var archiver = PdfaArchiver.builder().validator((pdf, conformance) -> report).build();
+        var request = ArchiveRequest.builder()
+                .addPages(ImageSource.of(png("a.png", new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB)))).build();
+        var e = assertThrows(PdfaComplianceException.class, () -> archiver.archive(request));
+        assertSame(report, e.report());
+        assertTrue(e.getMessage().contains("6.1-1"), e.getMessage());
+    }
+
+    @Test
+    void hashMatchesWrittenBytes() throws Exception {
+        var path = png("a.png", new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB));
+        var result = PdfaArchiver.builder().validator(PdfaValidator.none()).build()
+                .archive(ArchiveRequest.builder().addPages(ImageSource.of(path)).build());
+        var out = new ByteArrayOutputStream();
+        result.writeTo(out);
+        assertEquals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(out.toByteArray())),
+                result.sha256());
+    }
+
+    @Test
+    void enforcesPageLimit() throws Exception {
+        var two = TiffFixtures.write(dir.resolve("two.tif"), ByteOrder.BIG_ENDIAN, 20, 20);
+        assertThrows(LimitExceededException.class, () -> archiveWith(limits(1, Duration.ofMinutes(1)), two));
+        assertTrue(archiveWith(limits(2, Duration.ofMinutes(1)), two).length > 0);
+        // the limit covers all sources together
+        var one = png("a.png", new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB));
+        assertThrows(LimitExceededException.class, () -> archiveWith(limits(1, Duration.ofMinutes(1)), one, one));
+    }
+
+    @Test
+    void stopsAnEndlessTiffAtThePageLimit() throws Exception {
+        var path = TiffFixtures.write(dir.resolve("loop.tif"), ByteOrder.BIG_ENDIAN, 20);
+        TiffFixtures.loop(path);
+        assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
+                () -> archiveWith(limits(3, Duration.ofMinutes(1)), path)));
+    }
+
+    @Test
+    void enforcesTimeout() throws Exception {
+        var path = png("a.png", new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB));
+        assertThrows(LimitExceededException.class, () -> archiveWith(limits(10, Duration.ZERO), path));
+        assertTrue(archiveWith(limits(10, ChronoUnit.FOREVER.getDuration()), path).length > 0);
+    }
+
+    @Test
+    void stopsAnEndlessTiffAtTheTimeout() throws Exception {
+        var path = TiffFixtures.write(dir.resolve("loop.tif"), ByteOrder.BIG_ENDIAN, 20);
+        TiffFixtures.loop(path);
+        assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
+                () -> archiveWith(limits(Integer.MAX_VALUE, Duration.ofMillis(200)), path)));
+    }
+
+    private static Limits limits(int maxPages, Duration timeout) {
+        return new Limits(maxPages, Limits.defaults().maxPixelsPerPage(), timeout);
+    }
+
+    private byte[] archiveWith(Limits limits, Path... paths) throws IOException {
+        var request = ArchiveRequest.builder();
+        for (var path : paths) {
+            request.addPages(ImageSource.of(path));
+        }
+        var result = PdfaArchiver.builder().validator(PdfaValidator.none()).limits(limits).build()
+                .archive(request.build());
+        var out = new ByteArrayOutputStream();
+        result.writeTo(out);
+        return out.toByteArray();
     }
 
     @Test

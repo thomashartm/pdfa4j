@@ -44,11 +44,20 @@ public final class PdfaArchiver {
     public ArchiveResult archive(ArchiveRequest request) throws IOException {
         Objects.requireNonNull(request, "request");
         var reader = new ScanReader(limits);
+        long start = System.nanoTime();
+        var pages = new int[1];
         byte[] pdf;
         try (var document = new PDDocument(IOUtils.createTempFileOnlyStreamCache())) {
             for (var source : request.pages()) {
-                reader.read(source, (image, dpi) -> addPage(document, image, dpi));
+                reader.read(source, (image, dpi) -> {
+                    if (++pages[0] > limits.maxPages()) {
+                        throw new LimitExceededException("More than " + limits.maxPages() + " pages");
+                    }
+                    checkTime(start);
+                    addPage(document, image, dpi);
+                });
             }
+            checkTime(start);
             MetadataWriter.write(document, request.metadata(), conformance, Instant.now());
             ColorManager.addOutputIntent(document);
             setFileId(document);
@@ -57,7 +66,24 @@ public final class PdfaArchiver {
             // shortcut: output PDF is held in memory, switch to a temp file when outputs exceed heap
             pdf = out.toByteArray();
         }
-        return new ArchiveResult(pdf, validator.validate(pdf, conformance), List.of());
+        checkTime(start);
+        var report = validator.validate(pdf, conformance);
+        if (report.status() == ValidationReport.Status.NON_COMPLIANT) {
+            throw new PdfaComplianceException(report);
+        }
+        return new ArchiveResult(pdf, report, List.of());
+    }
+
+    private void checkTime(long startNanos) {
+        long allowed;
+        try {
+            allowed = limits.timeout().toNanos();
+        } catch (ArithmeticException tooLong) {
+            return; // longer than 292 years: never reached
+        }
+        if (System.nanoTime() - startNanos >= allowed) {
+            throw new LimitExceededException("Took longer than " + limits.timeout());
+        }
     }
 
     private void setFileId(PDDocument document) {
