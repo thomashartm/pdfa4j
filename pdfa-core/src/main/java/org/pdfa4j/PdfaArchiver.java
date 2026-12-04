@@ -55,6 +55,7 @@ public final class PdfaArchiver {
         var reader = new ScanReader(limits, () -> checkTime(start, allowed));
         var pages = new int[1];
         byte[] pdf;
+        List<String> actions;
         try (var document = new PDDocument(IOUtils.createTempFileOnlyStreamCache())) {
             var textLayer = new TextLayer(document);
             for (var source : request.pages()) {
@@ -67,7 +68,7 @@ public final class PdfaArchiver {
                             : Objects.requireNonNull(ocrEngine.recognize(image, dpi), "OcrEngine returned null");
                     // OCR can be slow: check again before the text is written.
                     checkTime(start, allowed);
-                    addPage(document, textLayer, image, dpi, words);
+                    addPage(document, textLayer, pages[0], image, dpi, words);
                 });
             }
             checkTime(start, allowed);
@@ -78,13 +79,14 @@ public final class PdfaArchiver {
             document.save(out);
             // shortcut: output PDF is held in memory, switch to a temp file when outputs exceed heap
             pdf = out.toByteArray();
+            actions = textLayer.actions();
         }
         checkTime(start, allowed);
         var report = validator.validate(pdf, conformance);
         if (report.status() == ValidationReport.Status.NON_COMPLIANT) {
             throw new PdfaComplianceException(report);
         }
-        return new ArchiveResult(pdf, report, List.of());
+        return new ArchiveResult(pdf, report, actions);
     }
 
     private void checkTime(long start, long allowed) {
@@ -102,8 +104,8 @@ public final class PdfaArchiver {
         document.getDocument().setDocumentID(id);
     }
 
-    private static void addPage(PDDocument document, TextLayer textLayer, BufferedImage image, int dpi,
-            List<OcrWord> words) throws IOException {
+    private static void addPage(PDDocument document, TextLayer textLayer, int pageNumber,
+            BufferedImage image, int dpi, List<OcrWord> words) throws IOException {
         float width = image.getWidth() * POINTS_PER_INCH / dpi;
         float height = image.getHeight() * POINTS_PER_INCH / dpi;
         var page = new PDPage(new PDRectangle(width, height));
@@ -111,7 +113,7 @@ public final class PdfaArchiver {
         var xObject = ImageEncoder.encode(document, image);
         try (var content = new PDPageContentStream(document, page)) {
             content.drawImage(xObject, 0, 0, width, height);
-            textLayer.write(content, words, image.getWidth(), image.getHeight(), dpi);
+            textLayer.write(content, pageNumber, words, image.getWidth(), image.getHeight(), dpi);
         }
     }
 

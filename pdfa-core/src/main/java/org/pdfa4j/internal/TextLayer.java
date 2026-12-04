@@ -3,6 +3,7 @@ package org.pdfa4j.internal;
 
 import java.awt.Rectangle;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -10,22 +11,27 @@ import org.apache.pdfbox.pdmodel.font.PDType0Font;
 import org.apache.pdfbox.pdmodel.graphics.state.RenderingMode;
 import org.apache.pdfbox.util.Matrix;
 import org.pdfa4j.OcrWord;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Writes invisible text over the words of a page. One instance serves one document. */
 public final class TextLayer {
 
+    private static final Logger LOG = LoggerFactory.getLogger(TextLayer.class);
     private static final String FONT = "NotoSans-Regular.ttf";
     // Share of the box height between the baseline and the bottom of the box (room for descenders).
     private static final float DESCENT = 0.2f;
 
     private final PDDocument document;
+    private final List<String> actions = new ArrayList<>();
     private PDType0Font font;
 
     public TextLayer(PDDocument document) {
         this.document = document;
     }
 
-    public void write(PDPageContentStream content, List<OcrWord> words, int pixelWidth, int pixelHeight, int dpi)
+    public void write(PDPageContentStream content, int pageNumber, List<OcrWord> words, int pixelWidth,
+            int pixelHeight, int dpi)
             throws IOException {
         float scale = 72f / dpi;
         float pageHeight = pixelHeight * scale;
@@ -39,7 +45,16 @@ public final class TextLayer {
             }
             var f = font();
             float size = word.height() * scale;
-            float natural = f.getStringWidth(word.text()) / 1000f * size;
+            float natural;
+            try {
+                // Encoding fails before anything is written, so the content stream stays valid.
+                natural = f.getStringWidth(word.text()) / 1000f * size;
+            } catch (IllegalArgumentException e) {
+                // The log has no word: scans hold personal data.
+                LOG.warn("Skipped a word with a character the font lacks on page {}", pageNumber);
+                actions.add("Skipped word on page " + pageNumber + ": " + word.text());
+                continue;
+            }
             if (natural <= 0) {
                 continue;
             }
@@ -53,6 +68,11 @@ public final class TextLayer {
             content.showText(word.text() + " ");
             content.endText();
         }
+    }
+
+    /** The notes about what the layer did, such as skipped words. */
+    public List<String> actions() {
+        return List.copyOf(actions);
     }
 
     private PDType0Font font() throws IOException {

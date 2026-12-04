@@ -175,6 +175,42 @@ class TextLayerTest {
         }
     }
 
+    @Test
+    void unknownGlyphSkipsOnlyThatWord() throws Exception {
+        var result = archive(Conformance.PDFA_3U, 2, (page, dpi) -> List.of(
+                new OcrWord("Total", 100, 100, 300, 60),
+                new OcrWord("\u8ACB\u6C42\u66F8", 100, 200, 300, 60),
+                new OcrWord("a\tb", 100, 300, 300, 60),
+                new OcrWord("a\u0001b", 100, 400, 300, 60),
+                new OcrWord("\uD83D\uDE00", 100, 500, 300, 60),
+                new OcrWord("x\uD83Dy", 100, 600, 300, 60),
+                new OcrWord("Mix\u8ACBed", 100, 700, 300, 60),
+                new OcrWord("Ende", 100, 800, 300, 60)));
+        assertTrue(result.validation().compliant(), result.validation().failedRules().toString());
+        var text = text(result);
+        assertTrue(text.contains("Total") && text.contains("Ende"), text);
+        assertTrue(!text.contains("Mix") && !text.contains("Mixed"), text);
+        assertEquals(12, result.actions().size(), result.actions().toString());
+        assertTrue(result.actions().stream().anyMatch(a -> a.contains("page 1") && a.contains("\u8ACB\u6C42\u66F8")));
+        assertTrue(result.actions().stream().anyMatch(a -> a.contains("page 2") && a.contains("Mix\u8ACBed")));
+    }
+
+    @Test
+    void emptyPageIsCompliant() throws Exception {
+        var result = archive(Conformance.PDFA_3U, 1, (page, dpi) -> List.of());
+        assertTrue(result.validation().compliant(), result.validation().failedRules().toString());
+        assertTrue(result.actions().isEmpty());
+    }
+
+    @Test
+    void documentWithOnlyUnknownWordsIsCompliantWithoutFont() throws Exception {
+        var result = archive(Conformance.PDFA_3U, 1,
+                (page, dpi) -> List.of(new OcrWord("\u8ACB\u6C42\u66F8", 100, 100, 300, 60)));
+        assertTrue(result.validation().compliant(), result.validation().failedRules().toString());
+        assertEquals(1, result.actions().size());
+        assertTrue(!new String(bytes(result), java.nio.charset.StandardCharsets.ISO_8859_1).contains("/FontFile"));
+    }
+
     private ArchiveResult archive(Conformance level, int pages, OcrEngine engine) throws Exception {
         Path scan = dir.resolve("scan.png");
         var image = new BufferedImage(2480, 3508, BufferedImage.TYPE_BYTE_GRAY);
