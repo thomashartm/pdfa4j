@@ -4,6 +4,7 @@ package org.pdfa4j.internal;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.Color;
@@ -11,10 +12,15 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Random;
+import java.util.Set;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageTypeSpecifier;
@@ -24,6 +30,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.pdfa4j.ImageSource;
 import org.pdfa4j.LimitExceededException;
 import org.pdfa4j.Limits;
+import org.pdfa4j.UnsupportedInputException;
 
 class ScanReaderCorrectionTest {
 
@@ -114,7 +121,7 @@ class ScanReaderCorrectionTest {
     private static void assertMarks(int[] expected, BufferedImage image) {
         assertEquals(expected[1] * BLOCK, image.getWidth(), "width");
         assertEquals(expected[2] * BLOCK, image.getHeight(), "height");
-        var dark = new ArrayList<List<Integer>>();
+        var dark = new HashSet<List<Integer>>();
         for (int by = 0; by < expected[2]; by++) {
             for (int bx = 0; bx < expected[1]; bx++) {
                 int rgb = image.getRGB(bx * BLOCK + BLOCK / 2, by * BLOCK + BLOCK / 2);
@@ -123,9 +130,7 @@ class ScanReaderCorrectionTest {
                 }
             }
         }
-        assertEquals(List.of(List.of(expected[3], expected[4]), List.of(expected[5], expected[6])).stream().sorted(
-                (a, b) -> a.toString().compareTo(b.toString())).toList(),
-                dark.stream().sorted((a, b) -> a.toString().compareTo(b.toString())).toList(),
+        assertEquals(Set.of(List.of(expected[3], expected[4]), List.of(expected[5], expected[6])), dark,
                 "marked blocks for orientation " + expected[0]);
     }
 
@@ -377,6 +382,82 @@ class ScanReaderCorrectionTest {
         assertEquals(100, page.image().getWidth());
         assertEquals(50, page.image().getHeight());
         assertEquals(200, readAll(tiff("four.tif", plain, "200", "50", null)).get(0).dpi());
+    }
+
+    // Rewrites the ImageWidth entry of a one-pixel-high TIFF to a LONG with the given value.
+    private Path withHeaderWidth(Path tiff, long width) throws IOException {
+        var bytes = Files.readAllBytes(tiff);
+        var buffer = ByteBuffer.wrap(bytes);
+        int ifd = buffer.getInt(4);
+        for (int i = 0; i < buffer.getShort(ifd); i++) {
+            int entry = ifd + 2 + 12 * i;
+            if (buffer.getShort(entry) == 256) {
+                buffer.putShort(entry + 2, (short) 4);
+                buffer.putInt(entry + 8, (int) width);
+            }
+        }
+        return Files.write(tiff, bytes);
+    }
+
+    @Test
+    void scaledSizeThatWrapsAnIntIsStillOverTheLimit() throws IOException {
+        var limited = new ScanReader(new Limits(500, 200_000_000, Limits.defaults().timeout()));
+        // At 100x400 dpi the width grows 4 times: 1.1 billion gives 4.4 billion, 2^30 gives 2^32 (0 as an int).
+        for (long width : new long[] {1_100_000_000L, 1L << 30}) {
+            var bilevel = new BufferedImage(8, 1, BufferedImage.TYPE_BYTE_BINARY);
+            var path = withHeaderWidth(tiff("wrap" + width + ".tif", bilevel, "100", "400", null), width);
+            var pages = new ArrayList<Page>();
+            assertThrows(LimitExceededException.class,
+                    () -> limited.read(ImageSource.of(path), (image, dpi) -> pages.add(new Page(image, dpi))),
+                    "width " + width);
+            assertTrue(pages.isEmpty());
+        }
+    }
+
+    @Test
+    void implausibleJfifDensityDoesNotHideExifResolution() throws IOException {
+        var entries = "011a" + "0005" + "00000001" + "00000026" + "011b" + "0005" + "00000001" + "0000002e";
+        var path = jpegWithExif("both.jpg", marked(BufferedImage.TYPE_INT_RGB), Layout.AFTER_JFIF,
+                exif(entries, 2, "000000c8" + "00000001" + "000000c8" + "00000001"));
+        var bytes = Files.readAllBytes(path);
+        bytes[13] = 1;
+        bytes[14] = bytes[16] = 0;
+        bytes[15] = bytes[17] = 1;
+        Files.write(path, bytes);
+        assertEquals(200, readAll(path).get(0).dpi());
+    }
+
+    @Test
+    void skipsFillBytesAndMarkersWithoutLengthInFrontOfExif() throws IOException {
+        for (var filler : List.of("ff", "ffffff", "ff01", "ffd0ff")) {
+            var path = jpegWithExif("fill.jpg", marked(BufferedImage.TYPE_INT_RGB), Layout.AFTER_JFIF,
+                    filler + exif(orientationEntry(6), 1));
+            assertMarks(ORIENTATIONS[5], readAll(path).get(0).image());
+        }
+    }
+
+    @Test
+    void randomDamageToTheMetadataSegmentsGivesAPageOrUnsupportedInput() throws IOException {
+        var entries = orientationEntry(6) + "011a" + "0005" + "00000001" + "00000032" + "011b" + "0005" + "00000001"
+                + "0000003a";
+        var original = Files.readAllBytes(jpegWithExif("fuzz.jpg", marked(BufferedImage.TYPE_INT_RGB),
+                Layout.AFTER_JFIF, exif(entries, 3, "000000c8" + "00000001" + "000000c8" + "00000001")));
+        int damaged = 20 + 2 + 2 + 6 + 8 + 2 + 36 + 4 + 16;
+        var random = new Random(42);
+        assertTimeoutPreemptively(Duration.ofSeconds(60), () -> {
+            for (int run = 0; run < 300; run++) {
+                var bytes = original.clone();
+                for (int i = 1 + random.nextInt(4); i > 0; i--) {
+                    bytes[2 + random.nextInt(damaged - 2)] = (byte) random.nextInt(256);
+                }
+                var path = Files.write(dir.resolve("fuzz-" + run + ".jpg"), bytes);
+                try {
+                    readAll(path);
+                } catch (UnsupportedInputException expected) {
+                    // a damaged file may be refused, but nothing else may come out
+                }
+            }
+        });
     }
 
     @Test

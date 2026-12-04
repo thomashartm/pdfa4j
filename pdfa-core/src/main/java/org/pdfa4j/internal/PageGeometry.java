@@ -8,9 +8,9 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
-import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 
 /**
@@ -26,7 +26,8 @@ final class PageGeometry {
     private static final int MAX_AXIS_RATIO = 4;
     private static final double MM_PER_INCH = 25.4;
     private static final double CM_PER_INCH = 2.54;
-    private static final String TIFF_FORMAT = "javax_imageio_tiff_image_1.0";
+    private static final List<String> ORIENTATION_NAMES = List.of(
+            "Normal", "FlipH", "Rotate180", "FlipV", "FlipHRotate90", "Rotate270", "FlipVRotate90", "Rotate90");
     private static final String STANDARD_FORMAT = "javax_imageio_1.0";
 
     private static final PageGeometry NEUTRAL = new PageGeometry(1, Double.NaN, Double.NaN);
@@ -37,13 +38,17 @@ final class PageGeometry {
 
     private PageGeometry(int orientation, double xDpi, double yDpi) {
         this.orientation = orientation >= 1 && orientation <= 8 ? orientation : 1;
-        // Fax scans have a low vertical resolution (98), so only the higher axis must be in range.
-        // If the axes are far apart, neither is trusted. NaN and zero fail the comparisons.
-        double high = Math.max(xDpi, yDpi);
-        double low = Math.min(xDpi, yDpi);
-        boolean plausible = high >= MIN_DPI && high <= MAX_DPI && low > 0 && high / low <= MAX_AXIS_RATIO;
+        boolean plausible = plausible(xDpi, yDpi);
         this.xDpi = plausible ? xDpi : DEFAULT_DPI;
         this.yDpi = plausible ? yDpi : DEFAULT_DPI;
+    }
+
+    // Fax scans have a low vertical resolution (98), so only the higher axis must be in range.
+    // If the axes are far apart, neither is trusted. NaN and zero fail the comparisons.
+    private static boolean plausible(double xDpi, double yDpi) {
+        double high = Math.max(xDpi, yDpi);
+        double low = Math.min(xDpi, yDpi);
+        return high >= MIN_DPI && high <= MAX_DPI && low > 0 && high / low <= MAX_AXIS_RATIO;
     }
 
     /** Reads the geometry of one page. Call it before decoding: it moves the stream and puts it back. */
@@ -63,7 +68,12 @@ final class PageGeometry {
 
     /** Pixel count after {@link #correct}, for checking limits before any pixel memory exists. */
     long correctedPixels(int width, int height) {
-        return (long) Math.min((double) scaled(width, xFactor()) * scaled(height, yFactor()), Long.MAX_VALUE);
+        long scaledWidth = scaled(width, xFactor());
+        long scaledHeight = scaled(height, yFactor());
+        // Both sides are below 2^31 here, so the product cannot overflow a long.
+        return scaledWidth > Integer.MAX_VALUE || scaledHeight > Integer.MAX_VALUE
+                ? Long.MAX_VALUE
+                : scaledWidth * scaledHeight;
     }
 
     /** Puts the image on white, makes its pixels square and turns it upright; keeps its colour model otherwise. */
@@ -71,8 +81,9 @@ final class PageGeometry {
         var source = image.getColorModel().hasAlpha() ? onWhite(image) : image;
         int width = source.getWidth();
         int height = source.getHeight();
-        int scaledWidth = scaled(width, xFactor());
-        int scaledHeight = scaled(height, yFactor());
+        // The caller has checked the pixel limit, so the scaled sides fit an int.
+        int scaledWidth = Math.toIntExact(scaled(width, xFactor()));
+        int scaledHeight = Math.toIntExact(scaled(height, yFactor()));
         if (orientation == 1 && scaledWidth == width && scaledHeight == height) {
             return source;
         }
@@ -117,8 +128,8 @@ final class PageGeometry {
         return Math.max(xDpi, yDpi) / yDpi;
     }
 
-    private static int scaled(int pixels, double factor) {
-        return (int) Math.round(pixels * factor);
+    private static long scaled(int pixels, double factor) {
+        return Math.round(pixels * factor);
     }
 
     private static BufferedImage onWhite(BufferedImage image) {
@@ -147,15 +158,10 @@ final class PageGeometry {
             yDpi = dpiFromPixelSize(child(dimension, "VerticalPixelSize"));
         }
         int orientation = 1;
-        if (Arrays.asList(metadata.getMetadataFormatNames()).contains(TIFF_FORMAT)) {
-            var fields = ((Element) metadata.getAsTree(TIFF_FORMAT)).getElementsByTagName("TIFFField");
-            for (int i = 0; i < fields.getLength(); i++) {
-                var field = (Element) fields.item(i);
-                if (field.getAttribute("number").equals("274") && field.getElementsByTagName("TIFFShort").getLength() > 0) {
-                    orientation = Integer.parseInt(
-                            ((Element) field.getElementsByTagName("TIFFShort").item(0)).getAttribute("value"));
-                }
-            }
+        if (dimension != null && child(dimension, "ImageOrientation") != null) {
+            // The TIFF plugin names the EXIF values 1 to 8 in this order.
+            orientation = ORIENTATION_NAMES.indexOf(
+                    child(dimension, "ImageOrientation").getAttributes().getNamedItem("value").getNodeValue()) + 1;
         }
         return new PageGeometry(orientation, xDpi, yDpi);
     }
@@ -193,12 +199,20 @@ final class PageGeometry {
         Resolution jfif = null;
         Exif exif = null;
         boolean exifSeen = false;
-        // Every round consumes at least 4 bytes, so a file end stops it.
+        // Every round consumes at least 2 bytes, so a file end stops it.
         while (true) {
-            int marker = in.readUnsignedShort();
-            int code = marker & 0xFF;
-            if ((marker & 0xFF00) != 0xFF00 || code == 0xDA || code == 0xD9) {
+            if (in.read() != 0xFF) {
                 break;
+            }
+            int code;
+            do {
+                code = in.read(); // 0xFF bytes before a marker are fill
+            } while (code == 0xFF);
+            if (code <= 0 || code == 0xDA || code == 0xD9) {
+                break;
+            }
+            if (code == 0x01 || code >= 0xD0 && code <= 0xD7) {
+                continue; // markers without a length
             }
             int length = in.readUnsignedShort() - 2;
             if (length < 0) {
@@ -217,7 +231,8 @@ final class PageGeometry {
                 exif = parseExif(ByteBuffer.wrap(data, 6, data.length - 6).slice());
             }
         }
-        var resolution = jfif != null ? jfif : exif != null ? exif.resolution() : null;
+        // A JFIF density that makes no sense (often 1x1) must not hide a good EXIF one.
+        var resolution = jfif != null && plausible(jfif.x(), jfif.y()) || exif == null ? jfif : exif.resolution();
         return new PageGeometry(exif != null ? exif.orientation() : 1,
                 resolution != null ? resolution.x() : Double.NaN, resolution != null ? resolution.y() : Double.NaN);
     }
