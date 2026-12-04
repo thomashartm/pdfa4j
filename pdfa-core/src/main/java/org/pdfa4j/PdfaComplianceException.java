@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 thomashartm
 package org.pdfa4j;
 
 /** The PDF failed the PDF/A check, so it was not returned. */
