@@ -117,7 +117,7 @@ class TextLayerTest {
             }
         };
         var archiver = PdfaArchiver.builder().validator(new VeraPdfValidator())
-                .limits(new Limits(10, 10_000_000L, Duration.ofMillis(200)))
+                .limits(new Limits(10, 10_000_000L, Duration.ofMillis(200), 1_000_000L))
                 .ocrEngine((page, dpi) -> {
                     LockSupport.parkNanos(400_000_000L);
                     return words;

@@ -56,7 +56,8 @@ public final class PdfaArchiver {
      *         stored, for example with CMYK colours
      * @throws LimitExceededException if the request exceeds the {@link Limits}
      * @throws PdfaComplianceException if the validator finds the PDF not compliant
-     * @throws IOException if a file cannot be read or a temp file cannot be written, or the OCR engine throws it
+     * @throws IOException if a file or data stream cannot be read or a temp file cannot be written, or the OCR engine
+     *         throws it
      */
     public ArchiveResult archive(ArchiveRequest request) throws IOException {
         Objects.requireNonNull(request, "request");
@@ -72,7 +73,7 @@ public final class PdfaArchiver {
         try (var document = new PDDocument(IOUtils.createTempFileOnlyStreamCache())) {
             var textLayer = new TextLayer(document, changes);
             for (var source : request.pages()) {
-                reader.read(source, (image, dpi) -> {
+                source.read(reader, (image, dpi) -> {
                     if (pages[0] >= limits.maxPages()) {
                         throw new LimitExceededException("More than " + limits.maxPages() + " pages");
                     }

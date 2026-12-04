@@ -22,7 +22,6 @@ import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.pdfa4j.ImageSource;
 import org.pdfa4j.Limits;
 import org.pdfa4j.TiffFixtures;
 import org.pdfa4j.UnsupportedInputException;
@@ -104,7 +103,7 @@ class ScanReaderFormatTest {
     private static void assertRefused(Path path, String reason) {
         var reader = new ScanReader(Limits.defaults());
         var e = assertThrows(UnsupportedInputException.class,
-                () -> reader.read(ImageSource.of(path), (image, dpi) -> { }), path.toString());
+                () -> reader.read(path, (image, dpi) -> { }), path.toString());
         assertTrue(e.getMessage().contains(reason), e.getMessage());
     }
 }

@@ -109,7 +109,7 @@ class ColourProfileTest {
     @Test
     void greyWithoutAProfileStaysExactlyTheSame() throws IOException {
         for (var path : greyFiles(null)) {
-            new ScanReader(Limits.defaults()).read(ImageSource.of(path), (image, dpi) -> {
+            new ScanReader(Limits.defaults()).read(path, (image, dpi) -> {
                 var expected = ImageIO.read(path.toFile()).getRaster();
                 assertArrayEquals(expected.getPixels(0, 0, 256, 40, (int[]) null),
                         image.getRaster().getPixels(0, 0, 256, 40, (int[]) null), path.toString());

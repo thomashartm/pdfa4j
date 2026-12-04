@@ -170,7 +170,7 @@ class PdfaArchiverTest {
     }
 
     private static Limits limits(int maxPages, Duration timeout) {
-        return new Limits(maxPages, Limits.defaults().maxPixelsPerPage(), timeout);
+        return new Limits(maxPages, Limits.defaults().maxPixelsPerPage(), timeout, 1);
     }
 
     private byte[] archiveWith(Limits limits, Path... paths) throws IOException {

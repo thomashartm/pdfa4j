@@ -25,7 +25,6 @@ import javax.imageio.ImageIO;
 import javax.imageio.ImageWriteParam;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.pdfa4j.ImageSource;
 import org.pdfa4j.JpegFixtures;
 import org.pdfa4j.LimitExceededException;
 import org.pdfa4j.Limits;
@@ -49,7 +48,7 @@ class ScanReaderTest {
 
     private List<BufferedImage> readAll(Path path) throws IOException {
         var pages = new ArrayList<BufferedImage>();
-        reader.read(ImageSource.of(path), (image, dpi) -> pages.add(image));
+        reader.read(path, (image, dpi) -> pages.add(image));
         return pages;
     }
 
@@ -65,7 +64,7 @@ class ScanReaderTest {
             var path = dir.resolve("scan." + format);
             ImageIO.write(new BufferedImage(40, 30, BufferedImage.TYPE_INT_RGB), format, path.toFile());
             var seen = new ArrayList<Integer>();
-            reader.read(ImageSource.of(path), (image, dpi) -> {
+            reader.read(path, (image, dpi) -> {
                 seen.add(image.getWidth());
                 assertEquals(300, dpi);
             });
@@ -106,10 +105,10 @@ class ScanReaderTest {
     void rejectsTooManyPixels() throws IOException {
         var path = dir.resolve("big.png");
         ImageIO.write(new BufferedImage(100, 100, BufferedImage.TYPE_INT_RGB), "png", path.toFile());
-        var small = new ScanReader(new Limits(500, 9_999, Limits.defaults().timeout()));
+        var small = new ScanReader(new Limits(500, 9_999, Limits.defaults().timeout(), 1));
         var called = new ArrayList<Object>();
         assertThrows(LimitExceededException.class,
-                () -> small.read(ImageSource.of(path), (image, dpi) -> called.add(image)));
+                () -> small.read(path, (image, dpi) -> called.add(image)));
         assertTrue(called.isEmpty());
     }
 
@@ -118,11 +117,11 @@ class ScanReaderTest {
         var path = tiff("scan.tif", 10, 20);
         var failure = new IOException("disk full");
         var thrown = assertThrows(IOException.class,
-                () -> reader.read(ImageSource.of(path), (image, dpi) -> { throw failure; }));
+                () -> reader.read(path, (image, dpi) -> { throw failure; }));
         assertSame(failure, thrown);
         var unchecked = new IllegalStateException("boom");
         assertSame(unchecked, assertThrows(IllegalStateException.class,
-                () -> reader.read(ImageSource.of(path), (image, dpi) -> { throw unchecked; })));
+                () -> reader.read(path, (image, dpi) -> { throw unchecked; })));
     }
 
     @Test
@@ -132,7 +131,7 @@ class ScanReaderTest {
         var failure = new IOException("enough");
         var pages = new ArrayList<Integer>();
         var thrown = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(IOException.class,
-                () -> reader.read(ImageSource.of(path), (image, dpi) -> {
+                () -> reader.read(path, (image, dpi) -> {
                     if (pages.size() == 3) {
                         throw failure;
                     }
@@ -150,7 +149,7 @@ class ScanReaderTest {
         Files.write(path, Arrays.copyOf(bytes, secondIfd));
         var pages = new ArrayList<Integer>();
         var e = assertThrows(UnsupportedInputException.class,
-                () -> reader.read(ImageSource.of(path), (image, dpi) -> pages.add(image.getWidth())));
+                () -> reader.read(path, (image, dpi) -> pages.add(image.getWidth())));
         assertTrue(e.getMessage().contains("cut.tif"), e.getMessage());
         assertEquals(List.of(20), pages);
     }
@@ -158,10 +157,10 @@ class ScanReaderTest {
     @Test
     void rejectsTiffWhenOnlyALaterPageIsTooLarge() throws IOException {
         var path = tiff("mixed.tif", 10, 10, 300);
-        var limited = new ScanReader(new Limits(500, 1_000, Limits.defaults().timeout()));
+        var limited = new ScanReader(new Limits(500, 1_000, Limits.defaults().timeout(), 1));
         var pages = new ArrayList<Integer>();
         assertThrows(LimitExceededException.class,
-                () -> limited.read(ImageSource.of(path), (image, dpi) -> pages.add(image.getWidth())));
+                () -> limited.read(path, (image, dpi) -> pages.add(image.getWidth())));
         assertEquals(2, pages.size());
     }
 
@@ -270,14 +269,14 @@ class ScanReaderTest {
         var split = JpegFixtures.splitTables(JpegFixtures.repeatLastScan(JpegFixtures.jpeg(true), 300));
         var path = TiffFixtures.jpegTablesTiff(dir.resolve("tables-many.tif"), 7, split[0], split[1]);
         assertTimeoutPreemptively(Duration.ofSeconds(30), () -> assertThrows(LimitExceededException.class,
-                () -> reader.read(ImageSource.of(path), (image, dpi) -> { })));
+                () -> reader.read(path, (image, dpi) -> { })));
     }
 
     private void assertTooLarge(Path path) {
         // The page has 200 x 200 pixels per strip or tile, the hidden JPEG 400 x 400.
-        var limited = new ScanReader(new Limits(500, 100_000, Limits.defaults().timeout()));
+        var limited = new ScanReader(new Limits(500, 100_000, Limits.defaults().timeout(), 1));
         assertThrows(LimitExceededException.class,
-                () -> limited.read(ImageSource.of(path), (image, dpi) -> { }), path.toString());
+                () -> limited.read(path, (image, dpi) -> { }), path.toString());
     }
 
     @Test

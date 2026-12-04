@@ -28,7 +28,6 @@ import javax.imageio.ImageTypeSpecifier;
 import javax.imageio.metadata.IIOMetadataNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.pdfa4j.ImageSource;
 import org.pdfa4j.LimitExceededException;
 import org.pdfa4j.Limits;
 import org.pdfa4j.TiffFixtures;
@@ -64,7 +63,7 @@ class ScanReaderCorrectionTest {
 
     private static List<Page> readAll(ScanReader scanReader, Path path) throws IOException {
         var pages = new ArrayList<Page>();
-        scanReader.read(ImageSource.of(path), (image, dpi) -> pages.add(new Page(image, dpi)));
+        scanReader.read(path, (image, dpi) -> pages.add(new Page(image, dpi)));
         return pages;
     }
 
@@ -388,14 +387,14 @@ class ScanReaderCorrectionTest {
 
     @Test
     void scaledSizeThatWrapsAnIntIsStillOverTheLimit() throws IOException {
-        var limited = new ScanReader(new Limits(500, 200_000_000, Limits.defaults().timeout()));
+        var limited = new ScanReader(new Limits(500, 200_000_000, Limits.defaults().timeout(), 1));
         // At 100x400 dpi the width grows 4 times: 1.1 billion gives 4.4 billion, 2^30 gives 2^32 (0 as an int).
         for (long width : new long[] {1_100_000_000L, 1L << 30}) {
             var bilevel = new BufferedImage(8, 1, BufferedImage.TYPE_BYTE_BINARY);
             var path = withHeaderWidth(tiff("wrap" + width + ".tif", bilevel, 100, 400, null), width);
             var pages = new ArrayList<Page>();
             assertThrows(LimitExceededException.class,
-                    () -> limited.read(ImageSource.of(path), (image, dpi) -> pages.add(new Page(image, dpi))),
+                    () -> limited.read(path, (image, dpi) -> pages.add(new Page(image, dpi))),
                     "width " + width);
             assertTrue(pages.isEmpty());
         }
@@ -458,10 +457,10 @@ class ScanReaderCorrectionTest {
     @Test
     void limitHoldsForTheScaledSize() throws IOException {
         var path = tiff("fax.tif", new BufferedImage(100, 50, BufferedImage.TYPE_INT_RGB), 200, 100, null);
-        var limited = new ScanReader(new Limits(500, 6_000, Limits.defaults().timeout()));
+        var limited = new ScanReader(new Limits(500, 6_000, Limits.defaults().timeout(), 1));
         var pages = new ArrayList<Page>();
         assertThrows(LimitExceededException.class,
-                () -> limited.read(ImageSource.of(path), (image, dpi) -> pages.add(new Page(image, dpi))));
+                () -> limited.read(path, (image, dpi) -> pages.add(new Page(image, dpi))));
         assertTrue(pages.isEmpty());
     }
 }

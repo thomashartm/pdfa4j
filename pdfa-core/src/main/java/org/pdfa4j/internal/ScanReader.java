@@ -4,12 +4,17 @@ package org.pdfa4j.internal;
 
 import java.awt.color.ColorSpace;
 import java.awt.image.BufferedImage;
+import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import javax.imageio.ImageIO;
@@ -18,7 +23,6 @@ import javax.imageio.plugins.tiff.BaselineTIFFTagSet;
 import javax.imageio.plugins.tiff.TIFFDirectory;
 import javax.imageio.stream.FileImageInputStream;
 import javax.imageio.stream.ImageInputStream;
-import org.pdfa4j.ImageSource;
 import org.pdfa4j.LimitExceededException;
 import org.pdfa4j.Limits;
 import org.pdfa4j.UnsupportedInputException;
@@ -59,9 +63,60 @@ public final class ScanReader {
     /**
      * Passes each page to the consumer in order. On an error, earlier pages may already have been passed on.
      */
-    public void read(ImageSource source, PageConsumer consumer) throws IOException {
-        var name = String.valueOf(source.path().getFileName());
-        try (var in = new DeadlineStream(source.path().toFile(), name)) {
+    public void read(Path path, PageConsumer consumer) throws IOException {
+        read(path, String.valueOf(path.getFileName()), consumer);
+    }
+
+    /** Works on a copy of the stream, because the decoders jump around in the file. */
+    public void read(String name, Callable<InputStream> content, PageConsumer consumer) throws IOException {
+        var copy = Files.createTempFile("pdfa4j", ".scan"); // only the owner can open it
+        try {
+            copy(name, content, copy);
+            read(copy, name, consumer);
+        } finally {
+            Files.delete(copy); // scans hold personal data
+        }
+    }
+
+    private void copy(String name, Callable<InputStream> content, Path target) throws IOException {
+        deadline.run();
+        var in = callerCode(name, content);
+        if (in == null) {
+            throw new IOException("The data stream is null: " + name);
+        }
+        Closeable closeStream = () -> callerCode(name, () -> {
+            in.close();
+            return null;
+        });
+        try (closeStream; var out = Files.newOutputStream(target)) {
+            var buffer = new byte[8192];
+            long size = 0;
+            int n;
+            while ((n = callerCode(name, () -> in.read(buffer))) >= 0) {
+                deadline.run();
+                size += n;
+                if (size > limits.maxStreamBytes()) {
+                    throw new LimitExceededException(name + " has more than " + limits.maxStreamBytes() + " bytes");
+                }
+                out.write(buffer, 0, n);
+            }
+        }
+    }
+
+    /** A cloud client may throw anything, and none of it means a bad picture. */
+    private static <T> T callerCode(String name, Callable<T> code) throws IOException {
+        try {
+            return code.call();
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IOException("Cannot read the data stream: " + name, e);
+        }
+    }
+
+    private void read(Path path, String name, PageConsumer consumer) throws IOException {
+        try (var in = new DeadlineStream(path.toFile(), name)) {
             var reader = findReader(in, name);
             try {
                 reader.setInput(in);
