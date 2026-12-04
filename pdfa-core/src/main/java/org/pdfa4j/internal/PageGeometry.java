@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 thomashartm
+// Copyright 2026 thomashartm, olliejp
 package org.pdfa4j.internal;
 
 import java.awt.Color;
