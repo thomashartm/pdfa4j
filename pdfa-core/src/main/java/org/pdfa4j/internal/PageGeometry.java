@@ -97,7 +97,7 @@ final class PageGeometry {
         int targetWidth = swapped ? scaledHeight : scaledWidth;
         int targetHeight = swapped ? scaledWidth : scaledHeight;
         var model = source.getColorModel();
-        var target = new BufferedImage(model, model.createCompatibleWritableRaster(targetWidth, targetHeight),
+        var target = new BufferedImage(model, source.getRaster().createCompatibleWritableRaster(targetWidth, targetHeight),
                 model.isAlphaPremultiplied(), null);
         // Copies raw pixels (nearest neighbour), so 1-bit images stay 1-bit and no colour is invented.
         var from = source.getRaster();

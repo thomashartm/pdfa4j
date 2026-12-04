@@ -2,9 +2,11 @@
 // Copyright 2026 thomashartm, olliejp
 package org.pdfa4j.internal;
 
+import java.awt.color.ColorSpace;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
@@ -31,6 +33,8 @@ public final class ScanReader {
     private static final int MAX_READ = 512;
     private static final int MAX_SCANS = 100; // real progressive files have about 10
     private static final Set<String> FORMATS = Set.of("tif", "jpeg", "png");
+    private static final int MAX_SAMPLES = 4;
+    private static final int MAX_BITS = 16;
 
     private final Limits limits;
     private final Runnable deadline;
@@ -124,6 +128,7 @@ public final class ScanReader {
                 throw new LimitExceededException(
                         name + " page " + (index + 1) + " has " + pixels + " pixels, limit is " + limits.maxPixelsPerPage());
             }
+            checkColours(reader, index, name);
             var image = reader.read(index);
             if (reader.getFormatName().equalsIgnoreCase("jpeg") && !endsWithEoi(in)) {
                 // libjpeg only warns (in the user's language) and returns a partly grey page.
@@ -132,6 +137,21 @@ public final class ScanReader {
             return geometry.correct(image);
         } catch (IOException | RuntimeException e) {
             throw unreadable(name, index, e);
+        }
+    }
+
+    /** Refuses pages that need too much memory per pixel, and CMYK, which the JDK shows in wrong colours. */
+    private static void checkColours(ImageReader reader, int index, String name) throws IOException {
+        var type = reader.getImageTypes(index).next(); // the one that read() uses
+        int samples = type.getNumBands();
+        int bits = Arrays.stream(type.getSampleModel().getSampleSize()).max().orElseThrow();
+        var page = name + " page " + (index + 1);
+        if (samples > MAX_SAMPLES || bits > MAX_BITS) {
+            throw new UnsupportedInputException(page + " has " + samples + " samples of " + bits
+                    + " bits per pixel, the limit is " + MAX_SAMPLES + " samples of " + MAX_BITS + " bits");
+        }
+        if (type.getColorModel().getColorSpace().getType() == ColorSpace.TYPE_CMYK) {
+            throw new UnsupportedInputException(page + " has CMYK colours, convert it to RGB first");
         }
     }
 
@@ -146,6 +166,9 @@ public final class ScanReader {
     }
 
     private static RuntimeException unreadable(String name, int index, Throwable cause) {
+        if (cause instanceof UnsupportedInputException refused) {
+            return refused;
+        }
         // A decoder may wrap what our stream threw.
         for (var t = cause; t != null; t = t.getCause()) {
             if (t instanceof LimitExceededException limit) {
