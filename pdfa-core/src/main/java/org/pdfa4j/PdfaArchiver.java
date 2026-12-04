@@ -21,6 +21,7 @@ import org.pdfa4j.internal.ColorManager;
 import org.pdfa4j.internal.ImageEncoder;
 import org.pdfa4j.internal.MetadataWriter;
 import org.pdfa4j.internal.ScanReader;
+import org.pdfa4j.internal.TextLayer;
 
 /** Turns scans into a PDF. Immutable and safe to share between threads. */
 public final class PdfaArchiver {
@@ -31,12 +32,14 @@ public final class PdfaArchiver {
     private final Conformance conformance;
     private final PdfaValidator validator;
     private final Limits limits;
+    private final OcrEngine ocrEngine;
     private final SecureRandom random = new SecureRandom();
 
     private PdfaArchiver(Builder builder) {
         this.conformance = builder.conformance;
         this.validator = builder.validator;
         this.limits = builder.limits;
+        this.ocrEngine = builder.ocrEngine;
     }
 
     public static Builder builder() {
@@ -53,13 +56,18 @@ public final class PdfaArchiver {
         var pages = new int[1];
         byte[] pdf;
         try (var document = new PDDocument(IOUtils.createTempFileOnlyStreamCache())) {
+            var textLayer = new TextLayer(document);
             for (var source : request.pages()) {
                 reader.read(source, (image, dpi) -> {
                     if (++pages[0] > limits.maxPages()) {
                         throw new LimitExceededException("More than " + limits.maxPages() + " pages");
                     }
                     checkTime(start, allowed);
-                    addPage(document, image, dpi);
+                    var words = ocrEngine == null ? List.<OcrWord>of()
+                            : Objects.requireNonNull(ocrEngine.recognize(image, dpi), "OcrEngine returned null");
+                    // OCR can be slow: check again before the text is written.
+                    checkTime(start, allowed);
+                    addPage(document, textLayer, image, dpi, words);
                 });
             }
             checkTime(start, allowed);
@@ -94,8 +102,8 @@ public final class PdfaArchiver {
         document.getDocument().setDocumentID(id);
     }
 
-    private static void addPage(PDDocument document, BufferedImage image, int dpi)
-            throws IOException {
+    private static void addPage(PDDocument document, TextLayer textLayer, BufferedImage image, int dpi,
+            List<OcrWord> words) throws IOException {
         float width = image.getWidth() * POINTS_PER_INCH / dpi;
         float height = image.getHeight() * POINTS_PER_INCH / dpi;
         var page = new PDPage(new PDRectangle(width, height));
@@ -103,6 +111,7 @@ public final class PdfaArchiver {
         var xObject = ImageEncoder.encode(document, image);
         try (var content = new PDPageContentStream(document, page)) {
             content.drawImage(xObject, 0, 0, width, height);
+            textLayer.write(content, words, height, dpi);
         }
     }
 
@@ -110,6 +119,7 @@ public final class PdfaArchiver {
         private Conformance conformance = Conformance.PDFA_3U;
         private PdfaValidator validator;
         private Limits limits = Limits.defaults();
+        private OcrEngine ocrEngine;
 
         private Builder() {}
 
@@ -125,6 +135,15 @@ public final class PdfaArchiver {
 
         public Builder limits(Limits limits) {
             this.limits = Objects.requireNonNull(limits, "limits");
+            return this;
+        }
+
+        /**
+         * Adds an invisible text layer. Without an engine, pages have no text. The archiver may be
+         * used from several threads, so the engine may be called from several threads at once.
+         */
+        public Builder ocrEngine(OcrEngine engine) {
+            this.ocrEngine = Objects.requireNonNull(engine, "engine");
             return this;
         }
 
